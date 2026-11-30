@@ -2101,6 +2101,87 @@ await exhibit('ST-62', 'design tokens: project-level fallback, screen override, 
 
 
 // ------------------------------------------------------------------
+// ST-63 COPILOT REVIEWER RAIL (2.5b.1 gap): the premium table lists every
+// circle role, including reviewer/design-reviewer, and reviewer != developer.
+// Source-only: no Copilot CLI is spawned by the suite.
+// ------------------------------------------------------------------
+await exhibit('ST-63', 'copilot rail: reviewer + design-reviewer resolved, cross-model vs developer', async () => {
+  const yml = src('agents-pipeline.copilot.yaml');
+  const roles = {};
+  let inRoles = false;
+  for (const line of yml.split('\n')) {
+    const t = line.replace(/\s+#.*$/, '').trim();
+    if (t === 'roles:') { inRoles = true; continue; }
+    if (t.endsWith(':')) { inRoles = false; continue; }
+    if (!inRoles || !t.includes(':')) continue;
+    const [k, v] = t.split(':').map((x) => x.trim());
+    if (k && v) roles[k] = v;
+  }
+  for (const role of ['planner', 'design-reviewer', 'developer', 'tester', 'reviewer', 'committer']) {
+    assert(roles[role], `copilot table lost role ${role}`);
+    assert(!/[#\s]/.test(roles[role]), `inline comment leaked into model for ${role}: ${roles[role]}`);
+  }
+  assert(roles.reviewer !== roles.developer, 'copilot reviewer must differ from the developer model');
+  const ra = src('scripts/run-agent.mjs');
+  assert(/'design-reviewer':/.test(ra) && /\breviewer:/.test(ra), 'COPILOT_DEFAULTS lost reviewer/design-reviewer');
+  assert(ra.includes("cliEarly === 'copilot' ? null : contractModel(role)"), 'copilot table must win over contract model');
+  assert(!/fetch|axios/.test(yml), 'copilot table must stay a local file');
+});
+
+
+// ------------------------------------------------------------------
+// ST-64 COPILOT MCP TRANSPORT (rail #2): --additional-mcp-config needs the
+// `@path` form. A bare path is parsed as JSON and dies before the hop.
+// ------------------------------------------------------------------
+await exhibit('ST-64', 'copilot rail: MCP config passed as @path, never a bare path', async () => {
+  const ra = src('scripts/run-agent.mjs');
+  assert(ra.includes("['--additional-mcp-config', '@' + mcpConfigPath]"),
+    'rail #2 MCP flag must use the @path form');
+  assert(!/\['--additional-mcp-config',\s*mcpConfigPath\]/.test(ra), 'bare MCP path form returned');
+});
+
+
+// ------------------------------------------------------------------
+// ST-65 COPILOT BILLING HONESTY (rail #2): premium requests are never
+// relabeled as USD. cost_usd stays null; hop_rail2_cost carries premium.
+// ------------------------------------------------------------------
+await exhibit('ST-65', 'copilot rail: premium requests never reported as USD cost', async () => {
+  const ra = src('scripts/run-agent.mjs');
+  assert(!/cost_usd:\s*j\.totalPremiumRequestCost/.test(ra),
+    'premium count must not be written as cost_usd');
+  assert(/hop_rail2_cost[^\n]*premium_requests:\s*j\.totalPremiumRequestCost/.test(ra),
+    'premium_requests must stay on hop_rail2_cost');
+  assert(/Number\(j\.totalNanoAiu\)/.test(ra) && /nanoAiu\s*\/\s*1e11/.test(ra),
+    'rail #2 USD estimate must derive from totalNanoAiu/1e11');
+  assert(/premium_requests:\s*j\.totalPremiumRequestCost/.test(ra), 'premium count stays its own field');
+  assert(ra.includes("' · premium×'") && ra.includes("' · $'"), 'rail #2 line must print USD + premium×N');
+});
+
+
+// ------------------------------------------------------------------
+// ST-66 RAIL #1 PRICING (cost honesty): Ollama models are priced from the
+// local table (USD/1M tokens), not from the CLI's Anthropic tariff.
+// ------------------------------------------------------------------
+await exhibit('ST-66', 'pricing: glm/deepseek/kimi from local table; claude trusts CLI; unknown null', async () => {
+  const pr = await import(pathToFileURL(join(KIT, 'scripts', 'pricing.mjs')).href);
+  const one = { input_tokens: 1e6, output_tokens: 1e6, cache_read: 1e6 };
+  assert(Math.abs(pr.estimateCost('glm-5.3-flash', one, KIT).usd - 0.68) < 1e-9,
+    'glm-5.3-flash estimate wrong');
+  assert(Math.abs(pr.estimateCost('deepseek-v4.1-flash', one, KIT).usd - 1.506) < 1e-9,
+    'deepseek-v4.1-flash estimate wrong');
+  assert(Math.abs(pr.estimateCost('kimi-k3.1-pro', one, KIT).usd - 12.2) < 1e-9,
+    'kimi-k3.1-pro estimate wrong');
+  assert(pr.estimateCost('glm-5.3-flash:cloud', one, KIT).usd === 0.68, ':cloud suffix must normalize');
+  assert(pr.estimateCost('claude-opus-5.5', one, KIT) === null, 'claude-* must trust the CLI price');
+  assert(pr.estimateCost('no-such-model', one, KIT) === null, 'unknown model must be honest null');
+  const ra = src('scripts/run-agent.mjs');
+  assert(ra.includes('estimateCost(model, used, root)') && ra.includes("cost_source = 'table'"),
+    'run-agent does not override rail #1 CLI cost with the local table');
+  assert(ra.includes("' · ~$'"), 'rail #1 table estimate must print ~$');
+});
+
+
+// ------------------------------------------------------------------
 const green = results.filter((r) => r.ok);
 const red = results.filter((r) => !r.ok && !r.pending && !r.skip);
 const pend = results.filter((r) => !r.ok && r.pending);

@@ -1,8 +1,18 @@
-# Rail #2 model table (Copilot) — same flat format as agents-pipeline.yaml.
-# Read when PIPELINE_CLI=copilot; the contract `model:` lines in agents/*.md
-# belong to rail #1 (Ollama) and are ignored on this rail.
+# agents-pipeline.copilot.yaml — rail #2 (Copilot) role -> model table.
+# Same flat shape as agents-pipeline.yaml; on PIPELINE_CLI=copilot this table
+# WINS over the contract frontmatter (ADR-0002/0008). All circle roles are
+# listed, including design-reviewer and reviewer — a partial table would
+# leave a role without a model and the hop would honestly stop.
+# Models are premium Copilot ids; changing one = edit ONE line here.
+
 roles:
-  planner: claude-opus-5.5
-  developer: gpt-5.3-codex
-  tester: claude-sonnet-5.5
-  committer: claude-haiku-5.5
+  planner: claude-opus-5.5          # long context, plan quality
+  design-reviewer: claude-sonnet-5.5 # vision-capable, one screen -> component map
+  developer: gpt-5.3-codex          # code specialist
+  tester: claude-sonnet-5.5         # fast verdict runs
+  reviewer: claude-opus-5.5         # cross-model vs developer (codex)
+  committer: claude-haiku-5.5       # mechanical, cheap
+
+gates:
+  handoff_after_plan: true
+  merge_main_by_human: true

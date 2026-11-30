@@ -13,12 +13,16 @@ in cmd and PowerShell (no ExecutionPolicy concerns).
 | `AGENTS.md` | dispatcher: hard rules for every agent (FSAA layers, no direct main) |
 | `agents/<role>.md` | role contract: frontmatter (`model`, `tools`, `in`, `out`) + FLOW CONTRACT + PROJECT RULES |
 | `agents/committer.md` | committer role: produces COMMIT MESSAGE / ADD LIST / PR TITLE / PR BODY |
-| `agents-pipeline.yaml` | routing table: `role: model` + gates; the ONLY place models live |
+| `agents-pipeline.yaml` | rail #1 routing table: `role: model` + gates; the ONLY place models live |
+| `agents-pipeline.copilot.yaml` | rail #2 (Copilot) table; wins on `PIPELINE_CLI=copilot`; lists every circle role incl. reviewer/design-reviewer |
+| `pricing.json` | rail #1 estimate table for Ollama models (USD/1M input · cached · output); `claude-*` is priced by the CLI, not this file |
 | `scripts/run-agent.mjs` | router: resolves model, assembles the prompt (injects the exact OUTPUT PATH), spawns CLI, artifact gate, colored heartbeat |
 | `scripts/flow.mjs` | orchestrator: full circle (`pnpm flow`), fix loop (`pnpm flow:fix`), committer Y-commit |
 | `scripts/component-cards.mjs` | zero-token card builder: screen maps -> docs/design-decomposition/components/<kebab>.md (create-if-missing) |
 | `scripts/env.mjs` | dep-free `.env` loader (system env wins) |
 | `.env` (gitignored) | `PIPELINE_CLI`, `OLLAMA_BASE_URL`, `OLLAMA_API_KEY` - env only, never in files |
+
+Costs: rail #1 `claude-*` trusts the CLI's `total_cost_usd`; Ollama models are estimated from `pricing.json` and printed as `~$` (the CLI prices them with the wrong Anthropic tariff). Rail #2 is billed in AI credits (`1 credit = $0.01`, `USD = totalNanoAiu / 1e11`) plus a legacy premium-request count.
 | `.pipeline-last-run.log` | full CLI output of the last hop (gitignored, local) |
 | `scripts/trace.mjs` | the black box: per-run JSONL trace + prompt/artifact snapshots; `trace.mjs show` = table of a finished run, `trace.mjs watch` = live event stream |
 | `scripts/tui.mjs` | live bottom-bar viewer (phase-4 TUI V1): run · task · phase · hop count · rail + live tail of `.pipeline-last-run.log` (JSON blobs compressed to fact lines) + `Σ month` budget ledger (env `PIPELINE_BUDGET_USD`, unset by default); `--once` = one plain frame; Ctrl+C only, history stays scrollable |

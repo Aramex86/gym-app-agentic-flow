@@ -16,6 +16,7 @@ import { missingCliMessage } from "./cli-preflight.mjs";
 import { journalFromTranscript, appendJournal, toolsUsed } from './tool-journal.mjs';
 import { offloadContent, windowUsage } from './context-hygiene.mjs';
 import { getProfile } from './profile.mjs';
+import { estimateCost, isAnthropic } from './pricing.mjs';
 import { ev, snap, promptSnap, hopTail, reportDigest, readLatestUsage, runDir } from './trace.mjs';
 loadEnv();    // reads repo .env (PIPELINE_CLI, OLLAMA_*, RUN_MODEL)  system env wins
 
@@ -29,7 +30,9 @@ function routingTableFrom(cfg) {
   const roles = {};
   let inRoles = false;
   for (const line of raw.split(/\r?\n/)) {
-    const t = line.trim();
+    // WHY: table lines carry inline comments (`model # rationale`); the
+    // model id must be the token before `#`, never the comment text.
+    const t = line.replace(/\s+#.*$/, "").trim();
     if (!t || t.startsWith('#')) continue;
     if (t === 'roles:') { inRoles = true; continue; }
     if (t.endsWith(':')) { inRoles = false; continue; }
@@ -80,8 +83,10 @@ function copilotTable() {
 }
 const COPILOT_DEFAULTS = {
   planner: 'claude-opus-5.5',         // long context for plans (1M on Medium?1M)
+  'design-reviewer': 'claude-sonnet-5.5', // vision-capable, one screen -> map
   developer: 'gpt-5.3-codex',         // code specialist
   tester: 'claude-sonnet-5.5',        // verified hop id (probe #1, combat)
+  reviewer: 'claude-opus-5.5',        // cross-model vs developer (codex)
   committer: 'claude-haiku-5.5',      // mechanical, cheap
 };
 
@@ -210,7 +215,10 @@ function copilotDenyList() {
           'shell(git checkout:*)', 'shell(git reset:*)', 'shell(git rebase:*)'];
 }
 function mcpMode2() {
-  return mcpConfigPath ? ['--additional-mcp-config', mcpConfigPath] : [];
+  // Copilot 1.0.112: --additional-mcp-config takes JSON *or* a file path
+  // ONLY when the path is prefixed with @. A bare path is parsed as JSON and
+  // dies with "Invalid JSON: expected value at line 1 column 1".
+  return mcpConfigPath ? ['--additional-mcp-config', '@' + mcpConfigPath] : [];
 }
 
 const cmds = {
@@ -557,7 +565,12 @@ if (runIsAsync) {
             const j = JSON.parse(readFileSync(up, 'utf8'));
             const mm = (j.modelMetrics && Object.values(j.modelMetrics)[0]) || null;
             if (mm?.usage) {
-              used = { input_tokens: mm.usage.inputTokens || 0, output_tokens: mm.usage.outputTokens || 0, cache_read: mm.usage.cacheReadTokens || 0, msgs: (mm.usage.reasoningTokens || 0) ? 2 : 1, cost_usd: j.totalPremiumRequestCost };
+              // Rail #2 bills in AI credits: 1 AIU = 1 credit = $0.01, and
+              // totalNanoAiu is nano-AIU. USD estimate = nanoAiu / 1e11.
+              // The premium count stays separate (legacy meter), never USD.
+              const nanoAiu = Number(j.totalNanoAiu);
+              const usd = Number.isFinite(nanoAiu) && nanoAiu > 0 ? nanoAiu / 1e11 : null;
+              used = { input_tokens: mm.usage.inputTokens || 0, output_tokens: mm.usage.outputTokens || 0, cache_read: mm.usage.cacheReadTokens || 0, msgs: (mm.usage.reasoningTokens || 0) ? 2 : 1, cost_usd: usd, premium_requests: j.totalPremiumRequestCost };
               ev(RID, { event: 'hop_rail2_cost', role, model, premium_requests: j.totalPremiumRequestCost, nano_aiu: j.totalNanoAiu });
             }
           }
@@ -565,9 +578,18 @@ if (runIsAsync) {
       }
       // Path B: transcript fallback (ccusage's own source)
       if (!used) used = readLatestUsage(cwdNow, T0 - 2000);
+      // RAIL #1 PRICING: the CLI's total_cost_usd is authoritative ONLY for
+      // Anthropic ids. For Ollama models it prices with the wrong tariff, so
+      // recompute from real tokens + pricing.json and label it an estimate.
+      if (used && cli === 'claude') {
+        const est = estimateCost(model, used, root);
+        if (est) { used.cost_usd = est.usd; used.cost_source = 'table'; }
+        else if (!isAnthropic(model)) { used.cost_usd = null; used.cost_source = 'none'; }
+      }
       if (used) {
         const u = used;
-        ev(RID, { event: 'hop_usage', role, model, msgs: u.msgs, input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_read: u.cache_read, cost_usd: u.cost_usd != null ? u.cost_usd : null, source: u.cost_usd != null ? 'stdout' : 'transcript' });
+        const costSource = u.cost_source || (u.cost_usd != null ? 'stdout' : 'transcript');
+        ev(RID, { event: 'hop_usage', role, model, msgs: u.msgs, input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_read: u.cache_read, cost_usd: u.cost_usd != null ? u.cost_usd : null, cost_source: costSource, source: costSource });
         const w = windowUsage({ input_tokens: u.input_tokens, cache_read: u.cache_read }, { window: Number(process.env.PIPELINE_CONTEXT_WINDOW) || 200000 });
         ev(RID, { event: 'window_usage', role, model, used: w.used, pct: Number(w.pct.toFixed(4)), warn: w.warn });
         if (w.warn) console.error(rc(`[run-agent] WINDOW WARNING ${role}: ${w.used}/${w.window} tokens (${(w.pct * 100).toFixed(1)}%) — near context limit`));
@@ -583,7 +605,7 @@ if (runIsAsync) {
             appendJournal(runDir(RID), rowsToWrite);
           } catch (err) { console.error('[run-agent] tool-journal skipped: ' + (err && err.message || err)); }
         }
-        console.log(rc(`[run-agent] tokens ${role}: in ${u.input_tokens + (u.cache_read || 0)} / out ${u.output_tokens} (${u.msgs} api msgs)${u.cost_usd != null ? ' · $' + u.cost_usd.toFixed(4) : ''}`));
+        console.log(rc(`[run-agent] tokens ${role}: in ${u.input_tokens + (u.cache_read || 0)} / out ${u.output_tokens} (${u.msgs} api msgs)${u.cost_usd != null ? (u.cost_source === 'table' ? ' · ~$' : ' · $') + u.cost_usd.toFixed(4) : ''}${u.premium_requests != null ? ' · premium×' + u.premium_requests : ''}`));
       }
     }
   }
