@@ -75,13 +75,34 @@ function analyze() {
     }
     for (const g of events.filter((e) => e.event === "knowledge_gap"))
       gaps.push({ run: name, role: g.role || "?", what: g.what || "?", date });
-    timeline.push({ rid, name, date, ok: events.some((e) => e.event === "circle_end" && e.verdict === "PASS"), roles, failSigs: [...failSigs] });
+    const outcomes = events
+      .filter((e) => e.event === "outcome")
+      .map((e) => ({ kind: e.kind || "?", detail: e.detail || "" }));
+    timeline.push({ rid, name, date, ok: events.some((e) => e.event === "circle_end" && e.verdict === "PASS"), roles, failSigs: [...failSigs], outcomes });
   }
   return { clusters, timeline, gaps };
 }
 
+// outcomeClusters: the RESULT layer (gate_denied / pr_merged / reverted /
+// adopted) grouped by kind+detail across runs. Pure seam (timeline in,
+// clusters out) so an exhibit can prove it without touching disk.
+export function outcomeClusters(timeline) {
+  const clusters = new Map(); // sig -> {runs:Set, last, sample}
+  for (const t of timeline) {
+    for (const o of t.outcomes || []) {
+      const sig = `${o.kind}|${o.detail}`;
+      if (!clusters.has(sig)) clusters.set(sig, { runs: new Set(), last: t.rid, sample: o });
+      const c = clusters.get(sig);
+      c.runs.add(t.rid);
+      c.last = t.rid;
+    }
+  }
+  return clusters;
+}
+
 function build() {
   const { clusters, timeline, gaps } = analyze();
+  const outcomes = outcomeClusters(timeline);
   const idx = new Map(timeline.map((t, i) => [t.rid, i]));
 
   // round-7 A3: closed = a LATER run that (a) exercised the SAME ROLE and (b)
@@ -112,11 +133,18 @@ function build() {
   }
 
   let md = `# ADLC issues\n\n${new Date().toISOString()} · 2.5 auto-adlc (trace → issues, read-only, no models)\n`;
-  md += `\nScanned ${timeline.length} run(s) · clusters ${clusters.size} · knowledge gaps ${gaps.length}\n\n`;
+  md += `\nScanned ${timeline.length} run(s) · failure clusters ${clusters.size} · outcome clusters ${outcomes.size} · knowledge gaps ${gaps.length}\n\n`;
 
   if (gaps.length) {
     md += `## Knowledge gaps (doctor/ADLC read these FIRST — board 21.11)\n\n`;
     for (const g of gaps) md += `- ${g.date} · **${g.role}** → ${g.what} (run ${g.run})\n`;
+    md += `\n`;
+  }
+  if (outcomes.size) {
+    md += `## Outcome clusters (what actually happened)\n\n`;
+    const sortedO = [...outcomes.entries()].sort((a, b) => b[1].runs.size - a[1].runs.size);
+    for (const [sig, c] of sortedO)
+      md += `- ×${c.runs.size} in runs \`${[...c.runs].slice(0, 3)}${c.runs.size > 3 ? ` …+${c.runs.size - 3} earlier` : ""}\` — \`${sig}\`\n`;
     md += `\n`;
   }
   if (clusters.size) {
@@ -138,8 +166,8 @@ function build() {
       md += `- \`ST-suggest · ${c.sig}\` (×${c.runCount} runs, ok-verified ${c.validatedBy})\n`;
     md += `\n`;
   }
-  if (!clusters.size && !gaps.length) md += "No failures and no knowledge gaps on record. Nothing to learn from yet — the best kind of data.\n";
-  return { md, clusters, timeline, gaps, closed, regressions };
+  if (!clusters.size && !gaps.length && !outcomes.size) md += "No failures, no outcomes and no knowledge gaps on record. Nothing to learn from yet — the best kind of data.\n";
+  return { md, clusters, outcomes, timeline, gaps, closed, regressions };
 }
 
 let R = null;
@@ -155,13 +183,14 @@ if (R) {
   if (isJSON) console.log(JSON.stringify({
     runs: R.timeline.length,
     clusters: [...R.clusters.keys()],
+    outcomes: [...R.outcomes.keys()],
     gaps: R.gaps,
     closed: R.closed.map((c) => c.sig),
     regressions: R.regressions.map((r) => r.sig),
   }, null, 2));
   else {
-    console.log(`adlc · ${R.timeline.length} runs · ${R.clusters.size} cluster(s) · ${R.gaps.length} knowledge gap(s) · ${R.closed.length} closed class(es)${R.regressions.length ? ` · ${R.regressions.length} REGRESSION(S)` : ""}`);
-    if (!R.clusters.size && !R.gaps.length) console.log("  nothing to learn from yet - the factory is quiet");
+    console.log(`adlc · ${R.timeline.length} runs · ${R.clusters.size} failure cluster(s) · ${R.outcomes.size} outcome cluster(s) · ${R.gaps.length} knowledge gap(s) · ${R.closed.length} closed class(es)${R.regressions.length ? ` · ${R.regressions.length} REGRESSION(S)` : ""}`);
+    if (!R.clusters.size && !R.gaps.length && !R.outcomes.size) console.log("  nothing to learn from yet - the factory is quiet");
     console.log(`full report: .pipeline/adlc-issues.md`);
   }
 }

@@ -29,7 +29,7 @@ into the shell. Missing CLI = honest one-line stop with install command.
 ## 1. Write the task card
 
 Create `tasks/<name>.md`. State GOAL, SCOPE, three concrete acceptance checks,
-and NO-TOUCH files. Design work: one directory per screen under `tasks/<name>/design/<screen>/` with an image (`screen.png`/jpg/webp) plus optional markup/tokens. The flow runs the design phase automatically; an image-less screen dir stops honestly.
+and NO-TOUCH files. Design work: one directory per screen under `tasks/<name>/design/<screen>/` with an image (`screen.png`/jpg/webp) plus optional markup/tokens. Tokens may live at the project root instead (`tokens.css` / `design-tokens.css` / `DESIGN.md` / `tokens.json`); screen tokens override them, and an image-only screen is valid. The flow runs the design phase automatically; an image-less screen dir stops honestly.
 Never name a sandbox after a directory that does not exist in `work/` for resume.
 
 ## 2. Start the circle (needs a real terminal)

@@ -155,7 +155,10 @@ export function runDesignPhase(taskPath, wt, rid, deps = {}) {
       maps.push(mapRel);
       continue;
     }
-    const tok = exportTokens(screen.dir, { cwd: wt });
+    // Project-level tokens are the fallback: the screen dir wins on a
+    // duplicate name, the project root fills the rest (image-only screens
+    // legitimately have no token source at all).
+    const tok = exportTokens(screen.dir, { cwd: wt, fallbackDir: wt });
     if (tok.count > 0)
       trace.ev(rid, {
         event: "design_tokens",

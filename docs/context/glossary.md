@@ -18,7 +18,9 @@ correction, do not invent a local synonym.
 - **component map** — `docs/design-decomposition/<screen>.md`: zones, components, states, layers, tokens for ONE screen; the planner's input
 - **component card** — `docs/design-decomposition/components/<kebab-name>.md`: a stable per-component contract derived from the component maps (consumers, states, data, layer, tokens); created once by the design phase, then human/developer-owned — never overwritten by a re-run (2.5c)
 - **DESIGN_MAPS** — one planner context line listing every component map for a multi-screen task
-- **design tokens** — real values exported from screen/project CSS, DESIGN.md fences or tokens.json to `docs/design-decomposition/<screen>-tokens.css`; optional, zero-token
+- **trace search** — `scripts/trace-search.mjs`: a deterministic phrase parser (no model, no embeddings) that turns a human query into explicit filters and scans trace JSONL; the parsed filters are printed
+- **outcome cluster** — outcomes (`gate_denied`/`pr_merged`/`reverted`/`adopted`) grouped by kind+detail in ADLC, next to failure clusters
+- **design tokens** — real values exported from screen CSS, DESIGN.md fences or tokens.json to `docs/design-decomposition/<screen>-tokens.css`; optional, zero-token. Project-root files are a fallback; screen tokens win; no source -> no file and the map says `tokens: proposed`
 
 ## Memory & honesty layer
 

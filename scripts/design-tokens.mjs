@@ -127,14 +127,14 @@ export function flattenJsonTokens(obj) {
 }
 
 /**
- * Collect tokens of ONE screen dir. Immediate files only, in a stable
- * source order: `*.css` sorted by filename, then `DESIGN.md` (fences
- * only), then `tokens.json`. Duplicate names keep the FIRST value.
- * Any read/parse failure is skipped (junk must not kill the circle).
- * @param {string} screenDir absolute or cwd-relative screen directory
+ * Collect tokens of ONE directory. Immediate files only, stable source
+ * order: `*.css` sorted by filename, then `DESIGN.md` (fences only), then
+ * `tokens.json`. Duplicate names keep the FIRST value. Any read/parse
+ * failure is skipped (junk must not kill the circle).
+ * @param {string} dir absolute or cwd-relative directory
  * @returns {Array<{name: string, value: string}>}
  */
-export function collectTokens(screenDir) {
+function collectFromDir(dir) {
   const out = [];
   const seen = new Set();
   const add = (rows) => {
@@ -144,32 +144,64 @@ export function collectTokens(screenDir) {
         out.push({ name: t.name, value: t.value });
       }
   };
-  if (!existsSync(screenDir)) return out;
-  const files = readdirSync(screenDir).filter((f) => {
-    try {
-      return statSync(join(screenDir, f)).isFile();
-    } catch {
-      return false;
-    }
+  if (!existsSync(dir)) return out;
+  const files = readdirSync(dir).filter((f) => {
+    try { return statSync(join(dir, f)).isFile(); } catch { return false; }
   });
   const css = files.filter((f) => /\.css$/i.test(f)).sort();
   const md = files.find((f) => /^design\.md$/i.test(f));
   const json = files.find((f) => /^tokens\.json$/i.test(f));
   for (const f of css) {
-    try {
-      add(extractCssVars(readFileSync(join(screenDir, f), "utf8")));
-    } catch {}
+    try { add(extractCssVars(readFileSync(join(dir, f), "utf8"))); } catch {}
   }
   if (md) {
     try {
-      const text = readFileSync(join(screenDir, md), "utf8");
-      for (const body of extractMdFences(text)) add(extractCssVars(body));
+      for (const body of extractMdFences(readFileSync(join(dir, md), "utf8")))
+        add(extractCssVars(body));
     } catch {}
   }
   if (json) {
+    try { add(flattenJsonTokens(JSON.parse(readFileSync(join(dir, json), "utf8")))); } catch {}
+  }
+  return out;
+}
+
+// Project-level token files are a SHORT allowlist, never every root .css:
+// a project's app stylesheet is not a design-token source. Screen tokens
+// always win (local override) — the fallback only fills the gaps.
+export const PROJECT_TOKEN_FILES = Object.freeze([
+  "tokens.css", "design-tokens.css", "DESIGN.md", "tokens.json",
+]);
+
+/**
+ * Collect screen tokens, then project-level fallback tokens.
+ * First value wins: a screen token overrides the project token with the
+ * same name. No token source anywhere -> [] (caller writes no file).
+ * @param {string} screenDir screen directory
+ * @param {{fallbackDir?: string}} [opts]
+ * @returns {Array<{name: string, value: string}>}
+ */
+export function collectTokens(screenDir, { fallbackDir } = {}) {
+  const out = collectFromDir(screenDir);
+  const seen = new Set(out.map((t) => t.name));
+  if (!fallbackDir || !existsSync(fallbackDir)) return out;
+  for (const f of PROJECT_TOKEN_FILES) {
+    const p = join(fallbackDir, f);
+    if (!existsSync(p)) continue;
+    let rows = [];
     try {
-      add(flattenJsonTokens(JSON.parse(readFileSync(join(screenDir, json), "utf8"))));
-    } catch {}
+      if (/\.css$/i.test(f)) rows = extractCssVars(readFileSync(p, "utf8"));
+      else if (/^design\.md$/i.test(f)) {
+        for (const body of extractMdFences(readFileSync(p, "utf8")))
+          rows = rows.concat(extractCssVars(body));
+      } else if (/^tokens\.json$/i.test(f)) {
+        rows = flattenJsonTokens(JSON.parse(readFileSync(p, "utf8")));
+      }
+    } catch { rows = []; }
+    for (const t of rows) if (t.name && !seen.has(t.name)) {
+      seen.add(t.name);
+      out.push({ name: t.name, value: t.value });
+    }
   }
   return out;
 }
@@ -198,14 +230,14 @@ export function renderTokenCss(tokens) {
  * written and an existing tokens file is left untouched (never delete a
  * possible human artifact).
  * @param {string} screenDir screen directory
- * @param {{cwd?: string, outDir?: string}} [opts]
+ * @param {{cwd?: string, outDir?: string, fallbackDir?: string}} [opts]
  * @returns {{file: string|null, count: number}}
  */
 export function exportDesignTokens(
   screenDir,
-  { cwd = process.cwd(), outDir = "docs/design-decomposition" } = {},
+  { cwd = process.cwd(), outDir = "docs/design-decomposition", fallbackDir } = {},
 ) {
-  const tokens = collectTokens(screenDir);
+  const tokens = collectTokens(screenDir, { fallbackDir });
   if (!tokens.length) return { file: null, count: 0 };
   const screen = basename(resolve(screenDir));
   const rel = join(outDir, screen + "-tokens.css");

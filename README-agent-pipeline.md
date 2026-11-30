@@ -44,7 +44,9 @@ merges: `git worktree remove work\<name>`. Opt-out: `--no-wt`.
 
 Design phase inside the circle: when `tasks/<stem>/design/<screen>/` exists,
 the flow copies the design tree into the sandbox, exports real tokens to
-`docs/design-decomposition/<screen>-tokens.css` (zero-token parse), runs ONE
+`docs/design-decomposition/<screen>-tokens.css` (zero-token parse; screen tokens
+win over the project-level fallback `tokens.css` / `design-tokens.css` /
+`DESIGN.md` / `tokens.json`; image-only screens simply produce no token file), runs ONE
 design-review hop per screen BEFORE the planner, reuses an existing map at
 zero cost, and passes `DESIGN_MAPS: <maps>` to the planner (one line,
 omitted when there are no maps). After the per-screen loop the phase writes
@@ -112,6 +114,7 @@ sandbox worktree - so visibility never depends on where you stand:
 ``` text
 node scripts/trace.mjs show      # table of the latest (or given) run
 node scripts/trace.mjs watch     # live stream while a circle is running (Ctrl+C stops)
+node scripts/trace-search.mjs "denied plan gate last 7 days"   # NL query -> audited filters -> matching runs
 ```
 
 Trace answers "where did the agents work": hop events carry `cwd` and

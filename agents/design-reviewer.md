@@ -38,6 +38,10 @@ Source: <image filename> (+ <markup/token files used>)
   - data: <what it needs; "from card" if the task card decides it>
   - layer: <FSAA layer or "proposed: <layer>">
   - tokens: <var(--...) names used>
+    If no token file exists anywhere (screen dir AND project root tokens.css /
+    design-tokens.css / DESIGN.md / tokens.json), write exactly
+    `tokens: proposed (no token source found)` — the names are proposals, not
+    values; never invent a palette.
 
 ## Antipatterns
 - <e.g. "4 similar KPI cards -> one Card variant, not 4 components">

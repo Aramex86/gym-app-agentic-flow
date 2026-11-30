@@ -1909,6 +1909,103 @@ await exhibit('ST-58', 'component cards: exact card, merge, create-if-missing, m
 
 
 // ------------------------------------------------------------------
+// ST-60 TRACE SEARCH (2.5b.1): natural language -> explicit filters -> JSONL
+// scan. No model, no embeddings: the parsed filters are printed and the
+// exhibit asserts the exact mapping + the matching run.
+// ------------------------------------------------------------------
+await exhibit('ST-60', 'trace search: NL query -> audited filters; outcomes/roles/status match', async () => {
+  const ts = await import(pathToFileURL(join(KIT, 'scripts', 'trace-search.mjs')).href);
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  const f1 = ts.parseQuery('denied plan gate last 7 days', now);
+  assert(f1.kinds.includes('gate_denied') && f1.gates.includes('plan'), 'denied plan gate mapping lost: ' + JSON.stringify(f1));
+  assert(f1.since && Math.round((now - f1.since) / 86400000) === 7, 'last 7 days window wrong');
+  const f2 = ts.parseQuery('reviewer failed', now);
+  assert(f2.roles.includes('reviewer') && f2.results.includes('failed'), 'role+failed mapping lost');
+  assert(f2.text.length === 0, 'vocabulary words must not become free-text needles: ' + JSON.stringify(f2.text));
+  const f3 = ts.parseQuery('merged yesterday', now);
+  assert(f3.kinds.includes('pr_merged') && f3.since, 'merged yesterday mapping lost');
+
+  const d = mkdtempSync(join(tmpdir(), 'st60-'));
+  const base = join(d, 'tb');
+  const mkr = (rid, rows) => {
+    const p = join(base, '.pipeline', 'runs', rid);
+    mkdirSync2(p, { recursive: true });
+    wf(join(p, 'trace.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  };
+  mkr('2026-11-30T10-00-00__denied-run', [
+    { event: 'outcome', kind: 'gate_denied', detail: 'plan' },
+    { event: 'hop_end', role: 'reviewer', exit: 1 },
+  ]);
+  mkr('2026-11-30T11-00-00__merged-run', [
+    { event: 'outcome', kind: 'pr_merged', detail: 'PR #1' },
+    { event: 'verdict', result: 'PASS' },
+  ]);
+  mkr('2026-11-30T12-00-00__revert-run', [
+    { event: 'outcome', kind: 'reverted', detail: 'rollback' },
+    { event: 'hop_end', role: 'developer', exit: 0 },
+  ]);
+  const by = (q) => ts.searchTraces(q, { base, now });
+  const denied = by('denied plan gate');
+  assert(denied.matches.length === 1 && denied.matches[0].name === 'denied-run', 'denied search missed: ' + JSON.stringify(denied.matches));
+  assert(denied.matches[0].events.some((e) => e.kind === 'gate_denied'), 'outcome event not returned');
+  const failed = by('reviewer failed');
+  assert(failed.matches.length === 1 && failed.matches[0].name === 'denied-run', 'reviewer failed missed');
+  const reverted = by('reverted');
+  assert(reverted.matches.length === 1 && reverted.matches[0].name === 'revert-run', 'reverted missed');
+  const merged = by('merged');
+  assert(merged.matches.length === 1 && merged.matches[0].name === 'merged-run', 'merged missed');
+  assert(by('no-such-phrase-anywhere').matches.length === 0, 'empty result must stay empty');
+  const srcTs = src('scripts/trace-search.mjs');
+  assert(/export function parseQuery/.test(srcTs) && /export function searchTraces/.test(srcTs), 'search seam lost');
+  for (const m of srcTs.matchAll(/from\s+["']([^"']+)["']/g))
+    assert(/^node:|^\.\//.test(m[1]), `trace-search: non-local import: ${m[1]}`);
+  assert(!/\bfetch\s*\(|\baxios\b|\bopenai\b/i.test(srcTs), 'trace search must stay local/deterministic');
+  rmSync(d, { recursive: true, force: true });
+});
+
+// ------------------------------------------------------------------
+// ST-61 ADLC OUTCOMES (2.5b.1): the result layer joins the issue loop.
+// Pure clusterer + one CLI run proving the report and --json carry outcomes.
+// ------------------------------------------------------------------
+await exhibit('ST-61', 'adlc: outcome clusters (kind+detail), report section, JSON keys', async () => {
+  const adlc = await import(pathToFileURL(join(KIT, 'scripts', 'adlc.mjs')).href);
+  const timeline = [
+    { rid: 'r1', outcomes: [{ kind: 'gate_denied', detail: 'plan' }] },
+    { rid: 'r2', outcomes: [{ kind: 'gate_denied', detail: 'plan' }, { kind: 'pr_merged', detail: '' }] },
+    { rid: 'r3', outcomes: [{ kind: 'reverted', detail: 'rollback' }] },
+  ];
+  const cl = adlc.outcomeClusters(timeline);
+  assert(cl.get('gate_denied|plan').runs.size === 2, 'gate_denied plan must cluster 2 runs');
+  assert(cl.get('pr_merged|').runs.size === 1 && cl.get('reverted|rollback').runs.size === 1, 'kind+detail keys lost');
+
+  const d = mkdtempSync(join(tmpdir(), 'st61-'));
+  const tb = join(d, 'tb');
+  const mkr = (rid, rows) => {
+    const p = join(tb, '.pipeline', 'runs', rid);
+    mkdirSync2(p, { recursive: true });
+    wf(join(p, 'trace.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  };
+  mkr('2026-11-30T10-00-00__a', [{ event: 'outcome', kind: 'gate_denied', detail: 'plan' }]);
+  mkr('2026-11-30T11-00-00__b', [{ event: 'outcome', kind: 'pr_merged', detail: 'PR #9' }]);
+  const ss = (await import('node:child_process')).spawnSync;
+  const r = ss(process.execPath, [join(KIT, 'scripts', 'adlc.mjs'), '--json'], {
+    cwd: d, stdio: 'pipe', timeout: 30000, env: { ...process.env, PIPELINE_TRACE_BASE: tb },
+  });
+  assert(r.status === 0, 'adlc --json exit ' + r.status);
+  const j = JSON.parse(r.stdout.toString());
+  assert(j.outcomes.includes('gate_denied|plan') && j.outcomes.includes('pr_merged|PR #9'),
+    '--json outcomes missing: ' + JSON.stringify(j.outcomes));
+  const md = readFileSync(join(tb, '.pipeline', 'adlc-issues.md'), 'utf8');
+  assert(md.includes('## Outcome clusters') && md.includes('gate_denied|plan'),
+    'report outcome section missing');
+  const srcAdlc = src('scripts/adlc.mjs');
+  assert(srcAdlc.includes('event === "outcome"') && srcAdlc.includes('outcomeClusters'),
+    'adlc no longer reads outcomes');
+  rmSync(d, { recursive: true, force: true });
+});
+
+
+// ------------------------------------------------------------------
 // ST-59 UI ROLES (2.5c): the timeline is derived from the pipeline table
 // + trace hop_start order, never a hardcoded four-role list. A design-review
 // hop appears before planner; reviewer sits between tester and committer.
@@ -1945,6 +2042,61 @@ await exhibit('ST-59', 'ui console: dynamic roles (design-reviewer + reviewer), 
     h.p.kill('SIGTERM');
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+
+// ------------------------------------------------------------------
+// ST-62 PROJECT TOKENS + IMAGE-ONLY (2.5c corner cases): tokens are optional.
+// Screen tokens win over project-level fallback; no source anywhere -> no
+// file, and the design contract marks tokens as proposals.
+// ------------------------------------------------------------------
+await exhibit('ST-62', 'design tokens: project-level fallback, screen override, image-only marker', async () => {
+  const dt = await import(pathToFileURL(join(KIT, 'scripts', 'design-tokens.mjs')).href);
+  const d = mkdtempSync(join(tmpdir(), 'st62-'));
+  const proj = join(d, 'proj');
+  const screen = join(proj, 'tasks', 'x', 'design', 'home');
+  mkdirSync2(screen, { recursive: true });
+  wf(join(screen, 'screen.png'), '');
+  wf(join(screen, 'index.css'), ':root { --color-bg: #123; --screen-only: 1; }\n');
+  wf(join(proj, 'tokens.css'), ':root { --color-bg: #000; --space-4: 16px; --dup: project; }\n');
+  wf(join(proj, 'DESIGN.md'), '```css\n:root { --dup: project-md; --font-sans: Inter; }\n```\n');
+
+  const rows = dt.collectTokens(screen, { fallbackDir: proj });
+  const byName = Object.fromEntries(rows.map((t) => [t.name, t.value]));
+  assert(byName['--color-bg'] === '#123', 'screen token must override project token: ' + JSON.stringify(byName));
+  assert(byName['--screen-only'] === '1', 'screen-only token lost');
+  assert(byName['--space-4'] === '16px' && byName['--font-sans'] === 'Inter', 'project fallback tokens lost');
+  assert(byName['--dup'] === 'project', 'first project source must win on duplicate (tokens.css before DESIGN.md)');
+  const exHome = dt.exportDesignTokens(screen, { cwd: proj, fallbackDir: proj });
+  assert(exHome.count === 5 && exHome.file === 'docs/design-decomposition/home-tokens.css',
+    'export with fallback wrong: ' + JSON.stringify(exHome));
+  const css = readFileSync(join(proj, exHome.file), 'utf8');
+  assert(css.includes('--color-bg: #123;') && !css.includes('#000'), 'exported css must carry the screen override');
+
+  // project-only screen: image + no local token files -> fallback fills it
+  const blank = join(proj, 'tasks', 'x', 'design', 'blank');
+  mkdirSync2(blank, { recursive: true });
+  wf(join(blank, 'screen.png'), '');
+  const exBlank = dt.exportDesignTokens(blank, { cwd: proj, fallbackDir: proj });
+  assert(exBlank.count > 0 && ex(join(proj, exBlank.file)), 'project-only tokens must export for an image-only screen');
+
+  // no token source anywhere: no file, no invented palette
+  const empty = join(d, 'empty', 'design', 'blank');
+  mkdirSync2(empty, { recursive: true });
+  wf(join(empty, 'screen.png'), '');
+  assert(dt.collectTokens(empty, { fallbackDir: join(d, 'no-project') }).length === 0,
+    'no token source must yield zero tokens');
+  const exEmpty = dt.exportDesignTokens(empty, { cwd: d, fallbackDir: join(d, 'no-project') });
+  assert(exEmpty.count === 0 && exEmpty.file === null, 'image-only screen must write no token file');
+  assert(!ex(join(d, 'docs', 'design-decomposition', 'blank-tokens.css')), 'no empty token artifact');
+
+  // wiring + contract laws
+  assert(src('scripts/design-phase.mjs').includes('fallbackDir: wt'), 'design phase lost the project fallback');
+  assert(src('agents/design-reviewer.md').includes('tokens: proposed (no token source found)'),
+    'image-only marker lost from the design contract');
+  for (const m of src('scripts/design-tokens.mjs').matchAll(/from\s+[\"']([^\"']+)[\"']/g))
+    assert(/^node:|^\.\//.test(m[1]), `design-tokens: non-local import: ${m[1]}`);
+  rmSync(d, { recursive: true, force: true });
 });
 
 

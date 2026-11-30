@@ -14,7 +14,7 @@ sources: [scripts/design-phase.mjs, scripts/design-tokens.mjs, scripts/component
 A screen becomes UI **inside a normal circle** — no manual pre-step:
 
 - `tasks/<stem>/design/<screen>/` — one directory per screen, image required (png/jpg/webp), optional markup/tokens
-- The flow copies the design tree into the sandbox, exports real token values (zero-token parse), and runs **one design-review hop per screen** before the planner
+- The flow copies the design tree into the sandbox, exports real token values (screen dir first, project-root `tokens.css` / `design-tokens.css` / `DESIGN.md` / `tokens.json` as fallback; zero-token parse), and runs **one design-review hop per screen** before the planner
 - Each hop writes a component map `docs/design-decomposition/<screen>.md`; an existing map is reused at zero cost
 - Multi-screen: N maps → one planner input via `DESIGN_MAPS`
 - Component cards (2.5c): the phase then derives ONE stable contract per component into `docs/design-decomposition/components/<kebab-name>.md` (create-if-missing — a re-run never overwrites a card, not even a human-edited one)
