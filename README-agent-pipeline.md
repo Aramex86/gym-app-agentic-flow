@@ -16,6 +16,7 @@ in cmd and PowerShell (no ExecutionPolicy concerns).
 | `agents-pipeline.yaml` | routing table: `role: model` + gates; the ONLY place models live |
 | `scripts/run-agent.mjs` | router: resolves model, assembles the prompt (injects the exact OUTPUT PATH), spawns CLI, artifact gate, colored heartbeat |
 | `scripts/flow.mjs` | orchestrator: full circle (`pnpm flow`), fix loop (`pnpm flow:fix`), committer Y-commit |
+| `scripts/component-cards.mjs` | zero-token card builder: screen maps -> docs/design-decomposition/components/<kebab>.md (create-if-missing) |
 | `scripts/env.mjs` | dep-free `.env` loader (system env wins) |
 | `.env` (gitignored) | `PIPELINE_CLI`, `OLLAMA_BASE_URL`, `OLLAMA_API_KEY` - env only, never in files |
 | `.pipeline-last-run.log` | full CLI output of the last hop (gitignored, local) |
@@ -40,6 +41,17 @@ your main working tree; `/work/` is added to .gitignore automatically.
 Artifacts live in `work/<name>/docs/plans/`; accept the commit in the
 sandbox; then `cd work\<name> && git push -u origin HEAD`, and after the PR
 merges: `git worktree remove work\<name>`. Opt-out: `--no-wt`.
+
+Design phase inside the circle: when `tasks/<stem>/design/<screen>/` exists,
+the flow copies the design tree into the sandbox, exports real tokens to
+`docs/design-decomposition/<screen>-tokens.css` (zero-token parse), runs ONE
+design-review hop per screen BEFORE the planner, reuses an existing map at
+zero cost, and passes `DESIGN_MAPS: <maps>` to the planner (one line,
+omitted when there are no maps). After the per-screen loop the phase writes
+one component card per component (`docs/design-decomposition/components/`),
+reuses existing cards, and traces `component_cards {created, existing, total}`
+— no new hop/model/flag. No design root = no design phase, no extra
+noise.
 
 Planner -> [read plan, Y] -> Developer (+ auto `git status`/diff stat) ->
 [Y] -> Tester -> verdict -> Committer. On `Accept and commit? (Y/N): Y` the

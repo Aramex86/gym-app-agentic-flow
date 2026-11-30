@@ -6,7 +6,7 @@ correction, do not invent a local synonym.
 
 ## Machine layer
 
-- **circle** — one full pass planner → developer → tester → committer on one task
+- **circle** — one full pass planner → developer → tester → reviewer → committer on one task
 - **hop** — one role invocation inside a circle (model call + tools)
 - **run (rid)** — one flow attempt; directory `.pipeline/runs/<rid>/` with the trace
 - **rail** — the transport: rail #1 = Claude Code CLI (Ollama Cloud models), rail #2 = Copilot CLI (premium billing)
@@ -14,6 +14,11 @@ correction, do not invent a local synonym.
 - **verdict** — PASS/FAIL parsed from a role's report; only machine-visible, own-line
 - **honest stop** — the engine stops with a reason instead of guessing or faking
 - **kill-switch** — `.pipeline-stop` file: any hop exits 130 gracefully
+- **design phase** — the in-circle step before the planner: copy the task design tree, export tokens, run ONE design-review hop per screen, reuse existing maps (2.5b)
+- **component map** — `docs/design-decomposition/<screen>.md`: zones, components, states, layers, tokens for ONE screen; the planner's input
+- **component card** — `docs/design-decomposition/components/<kebab-name>.md`: a stable per-component contract derived from the component maps (consumers, states, data, layer, tokens); created once by the design phase, then human/developer-owned — never overwritten by a re-run (2.5c)
+- **DESIGN_MAPS** — one planner context line listing every component map for a multi-screen task
+- **design tokens** — real values exported from screen/project CSS, DESIGN.md fences or tokens.json to `docs/design-decomposition/<screen>-tokens.css`; optional, zero-token
 
 ## Memory & honesty layer
 

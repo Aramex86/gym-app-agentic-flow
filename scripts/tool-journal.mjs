@@ -60,7 +60,7 @@ export function auditTools(rows, opts = {}) {
 }
 
 /** CLI adapter: node scripts/tool-journal.mjs <transcript.jsonl> <out.jsonl> */
-import { readFileSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 /** Unique, sorted tool names actually called in the hop (allowed + errors). */
@@ -75,9 +75,17 @@ export function journalFromTranscript(text, opts = {}) {
   return auditTools(rows, opts);
 }
 
-/** Append journal rows into a run folder (one tools.jsonl per run). */
+/** Append journal rows into a run folder (one tools.jsonl per run).
+ *  Total: the run dir is created if missing, so the "any cwd / any trace
+ *  base" acceptance does not depend on who created the run first.
+ *  @param {string} runDir resolved run directory (trace.runDir(id))
+ *  @param {object[]} rows journal rows from auditTools
+ *  @returns {number} number of rows written (0 = nothing) */
 export function appendJournal(runDir, rows) {
   if (!rows.length) return 0;
+  // WHY: the caller passes the resolved run dir; creating it (recursive,
+  // no-op when present) makes the journal total.
+  mkdirSync(runDir, { recursive: true });
   const p = `${String(runDir).replace(/[\\/]+$/, "")}/tools.jsonl`;
   const body = rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
   if (existsSync(p)) appendFileSync(p, body);

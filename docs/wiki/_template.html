@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Factory Wiki</title>
+<style>
+:root{--bg:#0d1117;--pane:#161b22;--bord:#30363d;--fg:#e6edf3;--dim:#8b949e;--acc:#58a6ff;--acc2:#7ee787}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,'Segoe UI',Roboto,sans-serif;display:flex;height:100vh;overflow:hidden}
+#side{width:280px;flex:0 0 280px;background:var(--pane);border-right:1px solid var(--bord);display:flex;flex-direction:column}
+#side .head{padding:14px 16px 10px;border-bottom:1px solid var(--bord)}
+#side .head h1{font-size:16px}
+#side .head .sub{font-size:11px;color:var(--dim);margin-top:2px}
+#q{width:100%;margin-top:10px;padding:7px 10px;background:var(--bg);border:1px solid var(--bord);border-radius:6px;color:var(--fg);font-size:13px}
+#q:focus{outline:none;border-color:var(--acc)}
+#nav{flex:1;overflow-y:auto;padding:8px 6px 20px}
+.grp{padding:10px 10px 4px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.item{padding:5px 10px;border-radius:5px;cursor:pointer;font-size:13.5px}
+.item:hover{background:#1f2630}
+.item.on{background:#1f6feb33;color:var(--acc)}
+#main{flex:1;overflow-y:auto;padding:32px 44px;max-width:860px}
+#main h1{font-size:24px;margin-bottom:6px;border-bottom:1px solid var(--bord);padding-bottom:8px}
+#main h2{font-size:18px;margin:22px 0 8px;color:var(--acc2)}
+#main h3{font-size:15px;margin:16px 0 6px}
+#main p{margin:8px 0}
+#main ul{list-style:none;padding-left:0}
+#main li{margin:4px 0;padding-left:16px;position:relative}
+#main li:before{content:'›';position:absolute;left:2px;color:var(--dim)}
+#main li.d1{padding-left:30px}#main li.d1:before{content:'-'}
+#main li.ol:before{content:counter(n)'.';counter-increment:n}
+#main ol{counter-reset:n;list-style:none;padding-left:0}
+#main code{background:#21262d;padding:1px 5px;border-radius:4px;font-size:13px}
+#main pre{background:#161b22;border:1px solid var(--bord);border-radius:8px;padding:12px 14px;margin:10px 0;overflow-x:auto}
+#main pre code{background:none;padding:0}
+#main blockquote{border-left:3px solid var(--bord);padding:2px 12px;color:var(--dim);margin:8px 0}
+#main table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13.5px}
+#main table tr td{border:1px solid var(--bord);padding:6px 10px}
+#main table tr:first-child td{background:#1f2630;font-weight:600}
+#main hr{border:none;border-top:1px solid var(--bord);margin:16px 0}
+#main a.wl{color:var(--acc);cursor:pointer;border-bottom:1px dotted var(--acc)}
+#main a.wl:hover{background:#1f6feb22}
+#main a.diag{color:var(--acc2);cursor:pointer;border-bottom:1px dotted var(--acc2);font-weight:600}
+#main a.diag:hover{background:#23863622}
+#diagFrame{position:fixed;inset:0;background:#0009;z-index:50;display:none}
+#diagFrame.open{display:block}
+#diagFrame iframe{position:absolute;inset:3vh 4vw;width:92vw;height:94vh;border:1px solid var(--bord);border-radius:10px;background:var(--bg)}
+#diagClose{position:absolute;top:4vh;right:4.4vw;z-index:51;background:var(--pane);color:var(--fg);border:1px solid var(--bord);border-radius:8px;padding:6px 14px;cursor:pointer;font-size:14px}
+#meta{font-size:11.5px;color:var(--dim);margin-top:28px;border-top:1px solid var(--bord);padding-top:10px}
+.empty{color:var(--dim);font-style:italic}
+mark{background:#bb800944;color:var(--fg);border-radius:2px}
+</style></head><body>
+<nav id="side"><div class="head">
+<h1>🏭 Factory Wiki</h1><div class="sub">agentic factory kit · human KB</div>
+<input id="q" placeholder="Search…  (Ctrl+K)" autofocus></div>
+<div id="nav">/*__NAV__*/</div></nav>
+<main id="main"><div class="empty">← pick a page or search</div></main>
+<div id="diagFrame"><button id="diagClose">✕ close</button><iframe id="diagPane" title="diagram"></iframe></div>
+<script>
+const DATA=/*__DATA__*/;
+// XSS note: DATA is generated at build time from local .md files authored by the
+// repo owner; no remote/untrusted input reaches innerHTML, and the search query
+// is only used for CSS filtering, never inserted into HTML.
+const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
+const NAV=$('#nav'), MAIN=$('#main'), Q=$('#q');
+function show(id){
+  const p=DATA.find(d=>d.id===id); if(!p)return;
+  $$('.item').forEach(e=>e.classList.toggle('on',e.dataset.page===id));
+  MAIN.innerHTML=`<h1>${p.title}</h1>${p.html}<div id="meta">type: ${p.type||'—'} · tags: ${p.tags.join(', ')||'—'}</div>`;
+  MAIN.scrollTop=0; history.replaceState(null,'','#'+id);
+}
+NAV.addEventListener('click',e=>{if(e.target.dataset.page)show(e.target.dataset.page)});
+const DIAGRAMS=/*__DIAGRAMS__*/;
+MAIN.addEventListener('click',e=>{
+  if(e.target.classList.contains('wl')){show(e.target.dataset.page);return}
+  if(e.target.classList.contains('diag')){
+    const d=DIAGRAMS[e.target.dataset.diag];
+    if(!d)return;
+    const url=URL.createObjectURL(new Blob([d],{type:'text/html'}));
+    const f=document.getElementById('diagFrame');
+    document.getElementById('diagPane').src=url;
+    f.classList.add('open');
+  }
+});
+document.getElementById('diagClose').addEventListener('click',()=>{
+  document.getElementById('diagFrame').classList.remove('open');
+  document.getElementById('diagPane').src='about:blank';
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.getElementById('diagFrame').classList.remove('open');document.getElementById('diagPane').src='about:blank'}});
+Q.addEventListener('input',()=>{
+  const q=Q.value.toLowerCase().trim();
+  $$('#nav .item').forEach(e=>{
+    const p=DATA.find(d=>d.id===e.dataset.page);
+    const hit=!q||(p.title.toLowerCase().includes(q)||p.tags.join(' ').includes(q)||p.html.toLowerCase().includes(q));
+    e.style.display=hit?'':'none';
+  });
+  $$('#nav .grp').forEach(g=>{const nx=g.nextElementSibling;let vis=false,e=nx;
+    while(e&&!e.classList.contains('grp')){if(e.style.display!=='none')vis=true;e=e.nextElementSibling}
+    g.style.display=vis?'':'none'});
+});
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='k'){e.preventDefault();Q.focus();Q.select()}});
+const h=location.hash.slice(1);
+if(h&&DATA.find(d=>d.id===h))show(h); else show(DATA.find(d=>d.id==='index')?'index':DATA[0].id);
+</script></body></html>

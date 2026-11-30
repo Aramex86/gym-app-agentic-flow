@@ -32,6 +32,7 @@ import * as changedTests from "./changed-tests.mjs";
 import { buildTestGate } from "./test-gate.mjs";
 import { maybeRunAutoDiag } from "./auto-diag.mjs";
 import { checkRailCli } from "./cli-preflight.mjs";
+import { runDesignPhase, designMapsLine } from "./design-phase.mjs"; // 2.5b design phase
 
 loadEnv(); // repo .env (PIPELINE_CLI, OLLAMA_*, PIPELINE_BUDGET_USD) - system env wins
 
@@ -55,16 +56,22 @@ const git = (args, opts = {}) =>
   spawnSync("git", args, { stdio: "pipe", ...opts });
 const gitRun = (args, cwd) => spawnSync("git", args, { stdio: "inherit", cwd });
 
+// CLI PREFLIGHT LAW (26.11): check ONCE at the first real hop, not at flow
+// startup — maintenance commands (--cleanup, --fix usage) must still work
+// on a machine without a rail CLI. A rail without its CLI stops here,
+// before any model token is spent, with the exact install command.
+// WHY extracted: the 2.5b design phase spawns a real paid hop through its
+// own module (scripts/design-phase.mjs), not hop() — without this shared
+// check it would be the first paid hop with no preflight.
+function preflightRail() {
+  if (globalThis.__railPreflighted) return;
+  const missing = checkRailCli(process.env.PIPELINE_CLI || "claude");
+  if (missing) exit(1, "\n" + missing + "\n");
+  globalThis.__railPreflighted = true;
+}
+
 function hop(args, cwd, rid) {
-  // CLI PREFLIGHT LAW (26.11): check ONCE at the first real hop, not at flow
-  // startup — maintenance commands (--cleanup, --fix usage) must still work
-  // on a machine without a rail CLI. A rail without its CLI stops here,
-  // before any model token is spent, with the exact install command.
-  if (!globalThis.__railPreflighted) {
-    const missing = checkRailCli(process.env.PIPELINE_CLI || "claude");
-    if (missing) exit(1, "\n" + missing + "\n");
-    globalThis.__railPreflighted = true;
-  }
+  preflightRail();
   const script = join(process.cwd(), "scripts", "run-agent.mjs");
   // ADR-0006/0007 honesty: the ledger and the trace must live in ONE place.
   // Inherit the caller's PIPELINE_TRACE_BASE when set (one base, not two);
@@ -115,6 +122,7 @@ const ROLE_COLOR = {
   developer: "\x1b[38;5;208m",
   tester: "\x1b[36m",
   committer: "\x1b[35m",
+  reviewer: "\x1b[33m",
 };
 const clog = (role, text) =>
   console.log((ROLE_COLOR[role] || "") + text + "\x1b[0m");
@@ -134,6 +142,24 @@ function parseCommitMd(text) {
     .filter(Boolean);
   const body = (text.match(/^PR BODY:\n([\s\S]*)$/m)?.[1] || "").trim();
   return { msg, pr, add, body };
+}
+
+// ---------------------------------------------------------------------------
+// SECTION: gate answers + outcomes (2.5b.1) ---------------------------------
+// WHY: a human N is the cheapest, most valuable outcome signal the factory
+// gets. It must be emitted by the SAME code that writes the gate event, or
+// the two drift (a new gate would forget the outcome). One writer = one law.
+/**
+ * Write a gate answer and, on N, its outcome event.
+ * @param {string} rid run id
+ * @param {string} gate gate name (plan | diff | commit)
+ * @param {'Y'|'N'} answer
+ * @returns {'Y'|'N'} the answer (so call sites can branch on it)
+ */
+function gateOutcome(rid, gate, answer) {
+  trace.ev(rid, { event: "gate", gate, result: answer });
+  if (answer === "N") trace.outcome(rid, "gate_denied", gate);
+  return answer;
 }
 async function committerStep(_name, report, cwd, rid) {
   // derive the name from the report's BASENAME (the report may be passed as
@@ -167,10 +193,10 @@ async function committerStep(_name, report, cwd, rid) {
   if (body) console.log("\nPR BODY:\n" + body);
   if (!isY(await ask("\nAccept and commit? (Y/N): "))) {
     console.log("skipped - commit by hand");
-    trace.ev(rid, { event: "gate", gate: "commit", result: "N" });
+    gateOutcome(rid, "commit", "N");
     return;
   }
-  trace.ev(rid, { event: "gate", gate: "commit", result: "Y" });
+  gateOutcome(rid, "commit", "Y");
   const wtRef =
     String(cwd) === process.cwd()
       ? "(--no-wt)"
@@ -271,12 +297,126 @@ async function committerStep(_name, report, cwd, rid) {
   console.log(`After merge, cleanup: node scripts/flow.mjs --cleanup ${pathBasename(cwd)}`);
 }
 
+// ---------------------------------------------------------------------------
+// SECTION: reviewer step (2.5b.1 - cross-model gate BEFORE the PR) ----------
+// WHY: the tester proves the gates are green; it cannot judge whether the diff
+// obeys the project's WRITTEN laws or is readable for the next hop. A
+// DIFFERENT model (ADR-0008) checks that, read-only, and returns P1/P2 to the
+// developer at most MAX_REWORK_ROUNDS times. It never merges or pushes, and
+// the machine verdict (verifyVerdict) stays the authority on behavior.
+const MAX_REWORK_ROUNDS = 2; // WHY: the master's bound - two honest reworks, then the human.
+
+// Anti-narrative discipline (same as verdict()'s 48-char window): a review
+// verdict is a SHORT own line ("VERDICT: APPROVED"); a long sentence that
+// merely contains the word CHANGES is commentary, not the verdict.
+const REVIEW_VERDICT_RE = /^(?:VERDICT:\s*)?(APPROVED|CHANGES)\b/;
+
+/**
+ * First own-line review verdict (<= 48 chars, whole file, top-down) - the
+ * same anti-narrative discipline as verdict(). null = unreadable (honest stop).
+ * @param {string} text contents of docs/plans/<name>-review.md
+ * @returns {'APPROVED'|'CHANGES'|null}
+ */
+const reviewVerdict = (text) => {
+  const own = String(text || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => REVIEW_VERDICT_RE.test(l) && l.length <= 48);
+  return own ? own.match(REVIEW_VERDICT_RE)[1] : null;
+};
+
+/**
+ * Next move after a review. round = rework rounds already spent.
+ * @param {'APPROVED'|'CHANGES'|null} v parsed review verdict
+ * @param {number} round
+ * @returns {'commit'|'rework'|'escalate'|'stop'}
+ */
+const reviewDecision = (v, round) =>
+  v === "APPROVED" ? "commit"
+  : v === "CHANGES" ? (round < MAX_REWORK_ROUNDS ? "rework" : "escalate")
+  : "stop";
+
+/**
+ * Run the pre-PR reviewer gate, reworking P1/P2 at most MAX_REWORK_ROUNDS times.
+ * A rework round is a full sub-circle (plan A2): developer -> tester (with the
+ * machine verdict) -> reviewer, so the tester's verdict covers the FINAL code.
+ * @param {string} name   circle name -> docs/plans/<name>-review.md
+ * @param {string} planRel   plan path relative to cwd (tester input)
+ * @param {string} reportRel tester report path relative to cwd
+ * @param {string} cwd    sandbox (or main checkout with --no-wt)
+ * @param {string|null} rid run id (may be undefined under --fix)
+ */
+async function reviewLoop(name, planRel, reportRel, cwd, rid) {
+  const reviewRel = `docs/plans/${name}-review.md`;
+  const reviewAbs = join(cwd, reviewRel);
+  const reportAbs = isAbsolute(reportRel) ? reportRel : join(cwd, reportRel);
+  const reviewIn = existsSync(join(cwd, planRel)) ? planRel : reportRel;
+
+  for (let round = 0; round <= MAX_REWORK_ROUNDS; round++) {
+    // stale artifact law: an APPROVED from an earlier code state must never
+    // answer for this round, even if the hop fails to write a new one
+    rmSync(reviewAbs, { force: true });
+    clog("reviewer", `\n===> REVIEWER (round ${round}/${MAX_REWORK_ROUNDS})`);
+    if (hop(["reviewer", "-i", reviewIn, "-o", reviewRel,
+        "Review the working diff against the plan and the project AGENTS.md; write the review artifact."],
+        cwd, rid) !== 0)
+      exit(1, "reviewer hop failed");
+    if (!existsSync(reviewAbs)) exit(1, `reviewer artifact missing: ${reviewRel}`);
+
+    const v = reviewVerdict(readFileSync(reviewAbs, "utf8"));
+    trace.ev(rid, { event: "review_verdict", result: v || "UNREADABLE", round, file: reviewRel });
+    const d = reviewDecision(v, round);
+    if (d === "commit") { console.log("reviewer: APPROVED"); return; }
+    if (d === "stop")
+      exit(1, `reviewer verdict unreadable in ${reviewRel} - honest stop (first line must be APPROVED or CHANGES).`);
+    if (d === "escalate") {
+      trace.ev(rid, { event: "review_escalated", rounds: round, file: reviewRel });
+      exit(1, `reviewer still CHANGES after ${MAX_REWORK_ROUNDS} rework round(s) - escalate to the human.\nReview: ${reviewRel} (sandbox preserved)`);
+    }
+
+    // rework: the review file is the developer's ONLY new input; P3 is not work
+    clog("developer", `\n===> REWORK round ${round + 1} (input: ${reviewRel})`);
+    if (hop(["developer", "-i", reviewRel,
+        "Fix ONLY the P1/P2 findings in this review. P3 notes are advice, not work. Tests in the same commit."],
+        cwd, rid) !== 0)
+      exit(1, "developer rework hop failed");
+
+    // the contour: developer -> tester -> reviewer; the verdict covers the FINAL code
+    clog("tester", `\n===> RE-TEST (after rework ${round + 1})`);
+    computeTesterGate(cwd, rid);
+    const t = hop(["tester", "-i", reviewIn], cwd, rid);
+    delete process.env.PIPELINE_TEST_CMD;
+    if (t !== 0) exit(1, "tester hop failed");
+    if (verdict(reportAbs) !== "PASS") {
+      trace.ev(rid, { event: "verdict", result: "FAIL", after_rework: round + 1 });
+      trace.ev(rid, { event: "circle_end", task: name, name, verdict: "FAIL" });
+      exit(1, "\nFAIL after reviewer rework - auto fix loop:  node scripts/flow.mjs --fix");
+    }
+    if (process.env.PIPELINE_VERIFY_GATES !== "0") {
+      const mv = verifyVerdict(cwd, rid);
+      if (mv.empty) trace.ev(rid, { event: "verdict_verification_skipped", reason: "no known gates in passport", after_rework: round + 1 });
+      else if (!mv.ok) {
+        trace.ev(rid, { event: "verdict", result: "FAIL", reason: "verdict_verification_failed", gate: mv.failed.gate, after_rework: round + 1 });
+        trace.ev(rid, { event: "circle_end", task: name, name, verdict: "FAIL" });
+        exit(1, `\nVERDICT VERIFICATION FAILED after rework: ${mv.failed.gate} exit=${mv.failed.exit} - honest stop.`);
+      } else trace.ev(rid, { event: "verdict", result: "PASS", verified: true, after_rework: round + 1 });
+    } else {
+      trace.ev(rid, { event: "verdict", result: "PASS", verified: false, after_rework: round + 1 });
+    }
+  }
+  exit(1, "review loop exhausted without a decision - honest stop");
+}
+
 // ---------- FIX LOOP ----------
 async function fixLoop(opts) {
   const cwd = opts.cwd ?? process.cwd();
   const base = resolve(cwd); // absolute from here on: no double-joins
   const inCwd = (p) => (isAbsolute(p) ? p : join(base, p));
-  const rid = opts.rid;
+  // WHY: plan B3 - --fix enters without a rid (flow's --fix branch mints none),
+  // so the reviewer/gate events of this loop would have nowhere to land. One
+  // run per fix loop; newRun's 2-char tag guard is satisfied by the sandbox name.
+  const rid = opts.rid || trace.newRun("fix-" + pathBasename(base));
+  trace.ev(rid, { event: "circle_start", task: "fix:" + pathBasename(base), name: pathBasename(base), from: "fix" });
   for (let round = 1; round <= MAX_FIX_ROUNDS; round++) {
     const report = newestReport(join(base, "docs/plans"));
     if (!report) exit(1, "no *-report.md found in docs/plans");
@@ -337,6 +477,8 @@ async function fixLoop(opts) {
         )
       ) {
         console.log("PASS (re-test only).");
+        const nm = pathBasename(report).replace(/\.md$/, "").replace(/-report$/, "");
+        await reviewLoop(nm, `docs/plans/${nm}-plan.md`, `docs/plans/${nm}-report.md`, cwd, rid);
         await committerStep(base2, report, cwd, rid);
         return;
       }
@@ -368,6 +510,7 @@ async function fixLoop(opts) {
       verdict(inCwd(newestReport(join(base, "docs/plans")))).startsWith("PASS")
     ) {
       console.log(`PASS after ${round} fix round(s).`);
+      await reviewLoop(baseNm, `docs/plans/${baseNm}-plan.md`, `docs/plans/${baseNm}-report.md`, cwd, rid);
       await committerStep(baseNm, report, cwd, rid);
       const rid3 = rid ?? null;
       if (rid3 && existsSync(join("scripts", "report.mjs")))
@@ -552,10 +695,10 @@ if (arg1 === "--resume" || arg1 === "-resume") {
     spawnSync("git", ["status", "--short"], { stdio: "inherit", cwd: rwt });
     spawnSync("git", ["diff", "--stat"], { stdio: "inherit", cwd: rwt });
     const dg = await ask("Continue to tester? (Y/N): ");
-    trace.ev(rid2, { event: "gate", gate: "diff", result: isY(dg) ? "Y" : "N" });
+    gateOutcome(rid2, "diff", isY(dg) ? "Y" : "N");
     if (!isY(dg)) exit(0, "flow stopped before tester (sandbox preserved)");
   } else {
-    trace.ev(rid2, { event: "gate", gate: "diff", result: "Y" });
+    gateOutcome(rid2, "diff", "Y");
   }
   if (stage !== "verdict") {
     clog("tester", "\n===> TESTER");
@@ -581,6 +724,7 @@ if (arg1 === "--resume" || arg1 === "-resume") {
     trace.ev(rid2, { event: "verdict", result: "PASS", verified: false });
     clog("tester", "  (PIPELINE_VERIFY_GATES=0 - verdict accepted unverified, logged in trace)");
   }
+  await reviewLoop(rname, `docs/plans/${rname}-plan.md`, `docs/plans/${rname}-report.md`, rwt, rid2);
   await committerStep(rname, "docs/plans/" + rname + "-report.md", rwt, rid2);
   trace.ev(rid2, { event: "circle_end", task: "resume:" + rname, name: rname, verdict: "PASS" });
   maybeRunAutoDiag({ root: process.cwd(), phase: "post" });
@@ -703,11 +847,26 @@ if (opts.sandbox) {
 
 const inWt = (p) => join(wt, p);
 
+// SECTION: design phase (2.5b) — before the planner, never a Y/N gate
+// WHY: maps must exist before the planner reads them; a reused map spends
+// zero tokens, a fresh screen is exactly one design-review hop.
+let designMaps = [];
+try {
+  preflightRail();
+  designMaps = runDesignPhase(task, wt, rid);
+} catch (e) {
+  exit(1, "\nDESIGN PHASE: " + ((e && e.message) || e));
+}
+const designLine = designMapsLine(designMaps);
+if (designMaps.length)
+  console.log(`design maps: ${designMaps.length} -> planner`);
+
 clog("planner", "\n===> PLANNER");
-if (hop(["planner", "-i", task], wt, rid) !== 0) exit(1, "planner hop failed");
+const plannerArgs = ["planner", "-i", task, ...(designLine ? [designLine] : [])];
+if (hop(plannerArgs, wt, rid) !== 0) exit(1, "planner hop failed");
 console.log(`\n>> plan written (in sandbox): ${inWt(plan)}`);
 const planGate = await ask("Read the plan. Continue to developer? (Y/N): ");
-trace.ev(rid, { event: "gate", gate: "plan", result: isY(planGate) ? "Y" : "N" });
+gateOutcome(rid, "plan", isY(planGate) ? "Y" : "N");
 if (!isY(planGate))
   exit(0, "flow stopped at plan gate (sandbox preserved: work/" + name + ")");
 
@@ -725,45 +884,12 @@ console.log("\n>> working tree after developer (sandbox):");
 spawnSync("git", ["status", "--short"], { stdio: "inherit", cwd: wt });
 spawnSync("git", ["diff", "--stat"], { stdio: "inherit", cwd: wt });
 const diffGate = await ask("Continue to tester? (Y/N): ");
-trace.ev(rid, { event: "gate", gate: "diff", result: isY(diffGate) ? "Y" : "N" });
+gateOutcome(rid, "diff", isY(diffGate) ? "Y" : "N");
 if (!isY(diffGate))
   exit(0, "flow stopped before tester");
 
 clog("tester", "\n===> TESTER");
-// TARGETED TESTER HOP (master 27.11): compute the changed-file gate BEFORE
-// the hop and pass it through env so the tester runs only those test files.
-// Mirrors verifyVerdict's change set (tracked diff vs fork point + untracked)
-// and falls back to the full gate honestly when the passport has no template.
-delete process.env.PIPELINE_TEST_CMD;
-try {
-  const P = getProfile(wt, undefined);
-  const base = (() => {
-    for (const b of ["develop", "main"]) {
-      const m = spawnSync("git", ["rev-parse", "--verify", b], { cwd: wt, stdio: "pipe" });
-      if (m.status === 0) return b;
-    }
-    return null;
-  })();
-  if (base) {
-    const mb = spawnSync("git", ["merge-base", "HEAD", base], { cwd: wt, stdio: "pipe" });
-    const tracked = mb.status === 0
-      ? spawnSync("git", ["diff", "--name-only", mb.stdout.toString().trim()], { cwd: wt, stdio: "pipe" })
-      : { status: 1, stdout: Buffer.alloc(0) };
-    const untracked = spawnSync("git", ["ls-files", "--others", "--exclude-standard"], { cwd: wt, stdio: "pipe" });
-    if (tracked.status === 0) {
-      const changed = [
-        ...changedTests.parseDiff(tracked.stdout.toString()),
-        ...changedTests.parseDiff(untracked.stdout.toString()),
-      ];
-      const gate = buildTestGate(P, changed);
-      if (gate.cmd) process.env.PIPELINE_TEST_CMD = gate.cmd;
-      console.log(`(tester gate) ${gate.note}${gate.cmd ? ': ' + gate.cmd : ''}`);
-      trace.ev(rid, { event: "tester_gate", targeted: gate.targeted, note: gate.note });
-    }
-  }
-} catch (e) {
-  console.log("(tester gate) honest fallback: " + (e && e.message || e));
-}
+computeTesterGate(wt, rid);
 if (hop(["tester", "-i", plan], wt, rid) !== 0) exit(1, "tester hop failed");
 delete process.env.PIPELINE_TEST_CMD;
 
@@ -781,6 +907,50 @@ if (verdict(inWt(report)).startsWith("FAIL")) {
   exit(1, "\nFAIL detected - auto fix loop:  node scripts/flow.mjs --fix");
 }
 console.log("PASS.");
+/**
+ * Compute the targeted tester command for the working change set and export it
+ * via PIPELINE_TEST_CMD. Honest fallback (unset) when the passport has no
+ * template or the change set is structural. Behaviour-preserving extraction of
+ * the block that used to sit before the main tester hop (ST-25 owns the logic).
+ * @param {string} wt  sandbox / checkout
+ * @param {string} rid run id
+ */
+function computeTesterGate(wt, rid) {
+  // TARGETED TESTER HOP (master 27.11): compute the changed-file gate BEFORE
+  // the hop and pass it through env so the tester runs only those test files.
+  // Mirrors verifyVerdict's change set (tracked diff vs fork point + untracked)
+  // and falls back to the full gate honestly when the passport has no template.
+  delete process.env.PIPELINE_TEST_CMD;
+  try {
+    const P = getProfile(wt, undefined);
+    const base = (() => {
+      for (const b of ["develop", "main"]) {
+        const m = spawnSync("git", ["rev-parse", "--verify", b], { cwd: wt, stdio: "pipe" });
+        if (m.status === 0) return b;
+      }
+      return null;
+    })();
+    if (base) {
+      const mb = spawnSync("git", ["merge-base", "HEAD", base], { cwd: wt, stdio: "pipe" });
+      const tracked = mb.status === 0
+        ? spawnSync("git", ["diff", "--name-only", mb.stdout.toString().trim()], { cwd: wt, stdio: "pipe" })
+        : { status: 1, stdout: Buffer.alloc(0) };
+      const untracked = spawnSync("git", ["ls-files", "--others", "--exclude-standard"], { cwd: wt, stdio: "pipe" });
+      if (tracked.status === 0) {
+        const changed = [
+          ...changedTests.parseDiff(tracked.stdout.toString()),
+          ...changedTests.parseDiff(untracked.stdout.toString()),
+        ];
+        const gate = buildTestGate(P, changed);
+        if (gate.cmd) process.env.PIPELINE_TEST_CMD = gate.cmd;
+        console.log(`(tester gate) ${gate.note}${gate.cmd ? ': ' + gate.cmd : ''}`);
+        trace.ev(rid, { event: "tester_gate", targeted: gate.targeted, note: gate.note });
+      }
+    }
+  } catch (e) {
+    console.log("(tester gate) honest fallback: " + (e && e.message || e));
+  }
+}
 // ---- MACHINE-VERIFIED VERDICT LAW (dual review 23.11, R3; ADR-0002/0007)
 // A tester verdict is a MODEL CLAIM. The engine re-runs the passport's
 // gates (lint/typecheck/test, those that are known) and accepts the PASS
@@ -796,7 +966,15 @@ function verifyVerdict(wt, rid) {
   // Full `test` stays as the nightly/statistics run, not a circle gate.
   let targetedNote = "";
   try {
-    const { parseDiff, mapToTests, targetedGate } = changedTests;
+    // WHY (B2, 27.11): bind the namespace import (flow.mjs:31) explicitly.
+    // A missing/partial module is a BROKEN verifier, not a reason to skip.
+    // (This also keeps the ST extraction seam honest - the STs inject a
+    // recording `changedTests` through this same binding.)
+    const ct = changedTests;
+    if (!ct || typeof ct.parseDiff !== "function" ||
+        typeof ct.mapToTests !== "function" || typeof ct.targetedGate !== "function")
+      throw new Error("targeted-test module is not bound (changed-tests.mjs did not load)");
+    const { parseDiff, mapToTests, targetedGate } = ct;
     const base = (() => {
       for (const b of ["develop", "main"]) {
         const m = spawnSync("git", ["rev-parse", "--verify", b], { cwd: wt, stdio: "pipe" });
@@ -839,9 +1017,17 @@ function verifyVerdict(wt, rid) {
     console.log(targetedNote);
     trace.ev(rid, { event: "verdict_verification", targeted: targetedNote });
   } catch (e) {
-    targetedNote = "targeted skipped: " + (e && e.message || e);
+    // WHY (B2, ADR-0007 honest-stop spirit): the old catch printed
+    // "targeted skipped: <error>" and then ran the full gates, so a broken
+    // verifier still produced PASS. A verifier that cannot run must not PASS.
+    // Legitimate skip reasons stay value-based above and never reach here.
+    const why = (e && e.message) || String(e);
+    targetedNote = "targeted verifier BROKEN: " + why;
     console.log(targetedNote);
     trace.ev(rid, { event: "verdict_verification", targeted: targetedNote });
+    trace.ev(rid, { event: "verdict_verifier_broken", reason: why });
+    exit(2, "\nVERDICT VERIFIER BROKEN: " + why +
+      "\nThe targeted gate could not be computed - a verifier that cannot run must not PASS.");
   }
   const vTimeout = Math.max(
     30,
@@ -890,6 +1076,7 @@ if (process.env.PIPELINE_VERIFY_GATES !== "0") {
   trace.ev(rid, { event: "verdict", result: "PASS", verified: false });
   clog("tester", "  (PIPELINE_VERIFY_GATES=0 - verdict accepted unverified, logged in trace)");
 }
+await reviewLoop(name, plan, report, wt, rid);
 await committerStep(name, report, wt, rid);
 // circle_end: the run is complete (round-3: the event existed in trace.mjs
 // but was never emitted).

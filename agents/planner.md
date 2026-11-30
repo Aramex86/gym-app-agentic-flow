@@ -81,6 +81,22 @@ the plan opens with a **component sheet BEFORE any implementation step**:
 
 A "pretty picture" is never an actionable step; the sheet is.
 
+When the flow passes `DESIGN_MAPS: <path,...>` in CONTEXT, read EVERY listed
+map before planning. The maps were produced by the design phase inside this
+circle (one screen per hop); an existing map is reused at zero cost. No
+`DESIGN_MAPS` line means the task has no design refs — do not invent a
+component sheet.
+
+## COMPONENT CARDS (2.5c)
+
+When a task changes ONE component, read
+`docs/design-decomposition/components/<kebab-name>.md` FIRST — it is the
+stable contract (responsibility, states, data, layer, tokens, consumers).
+A logic-only change keeps that contract and edits the component; a
+contract change (props/events/slots/data) updates the card AND every
+consumer map listed in it. Cards are created by the design phase from the
+component maps and are never overwritten by a re-run.
+
 ## SELF-REPORTING (the engine reads it, board 21.11)
 
 When you lack knowledge you need (a file, a mechanism, a convention of this

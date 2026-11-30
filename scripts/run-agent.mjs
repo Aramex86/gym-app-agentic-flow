@@ -16,7 +16,7 @@ import { missingCliMessage } from "./cli-preflight.mjs";
 import { journalFromTranscript, appendJournal, toolsUsed } from './tool-journal.mjs';
 import { offloadContent, windowUsage } from './context-hygiene.mjs';
 import { getProfile } from './profile.mjs';
-import { ev, snap, promptSnap, hopTail, reportDigest, readLatestUsage } from './trace.mjs';
+import { ev, snap, promptSnap, hopTail, reportDigest, readLatestUsage, runDir } from './trace.mjs';
 loadEnv();    // reads repo .env (PIPELINE_CLI, OLLAMA_*, RUN_MODEL)  system env wins
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -577,8 +577,10 @@ if (runIsAsync) {
         if (u.transcript && RID) {
           try {
             const rowsToWrite = jrRows || journalFromTranscript(readFileSync(u.transcript, 'utf8'), { role }).rows;
-            const base = process.env.PIPELINE_TRACE_BASE || process.cwd();
-            appendJournal(path.join(base, RID), rowsToWrite);
+            // WHY: the run dir is resolved by trace.mjs only (B1, 27.11). The
+            // old hand-built `<base>/<rid>` missed the `.pipeline/runs` segment
+            // and every hop logged "tool-journal skipped".
+            appendJournal(runDir(RID), rowsToWrite);
           } catch (err) { console.error('[run-agent] tool-journal skipped: ' + (err && err.message || err)); }
         }
         console.log(rc(`[run-agent] tokens ${role}: in ${u.input_tokens + (u.cache_read || 0)} / out ${u.output_tokens} (${u.msgs} api msgs)${u.cost_usd != null ? ' · $' + u.cost_usd.toFixed(4) : ''}`));

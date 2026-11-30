@@ -224,7 +224,7 @@ await exhibit('ST-8', 'identity law: committer pinned to repo identity', () => {
 // Works where PATH-stub executables work (Linux/macOS); on Windows
 // spawn without shell cannot run a fake .cmd -> honest SKIP there.
 // ------------------------------------------------------------------
-import { mkdtempSync, writeFileSync as wf, existsSync as ex, mkdirSync as mkdirSync2, chmodSync, readdirSync, copyFileSync as copyFile } from 'node:fs';
+import { mkdtempSync, writeFileSync as wf, existsSync as ex, mkdirSync as mkdirSync2, chmodSync, readdirSync, copyFileSync as copyFile, rmSync } from 'node:fs';
 import { spawn, spawnSync as ss } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -599,6 +599,16 @@ await exhibit('ST-21', 'adr+glossary laws: single source, map-first planner, com
   assert(cm.includes('superseding pairs only'), 'committer supersede-only law lost');
 });
 
+// SECTION: verifyVerdict extraction seam -------------------------------------
+// WHY: ST-22/ST-49 must execute the REAL function body, not a paraphrase.
+// The slice ends at the first column-0 "}" (the function's closing brace),
+// so every brace added inside verifyVerdict must stay indented.
+const extractVerifyVerdict = (source) => {
+  const a = source.indexOf("function verifyVerdict");
+  const b = source.indexOf("\n}", a) + 2;
+  return source.slice(a, b) + "\nverifyVerdict;";
+};
+
 // ------------------------------------------------------------------
 // ST-22 MACHINE-VERIFIED VERDICT (dual review 23.11, R3): a tester
 // PASS is a model CLAIM - flow re-runs the passport's known gates and
@@ -610,10 +620,8 @@ await exhibit('ST-22', 'verdict verification: engine re-runs passport gates, red
   assert(s.includes('PIPELINE_VERIFY_GATES !== "0"'), 'opt-out must be logged, not silent');
   // safe: `fn` is extracted from the kit's OWN engine source (same trust
   // root as ST-1's new-Function slice pattern) - no external input reaches
-    // the body string.
-  const lawStart = s.indexOf('function verifyVerdict');
-  const lawEnd = s.indexOf('\n}', lawStart) + 2; // includes the closing '}'
-  const fn = s.slice(lawStart, lawEnd) + '\nverifyVerdict;';
+    // the body string. Shared seam with ST-49 (extractVerifyVerdict above).
+  const fn = extractVerifyVerdict(s);
   const mk = (testCmd, lintCmd) => {
     const d = mkdtempSync(join(tmpdir(), 'st22-'));
     mkdirSync2(join(d, 'docs'), { recursive: true });
@@ -1213,6 +1221,689 @@ await exhibit('ST-43', 'ui console: live trace + hop timeline + gate answer file
     h.p.kill('SIGTERM');
   }
 });
+
+// ------------------------------------------------------------------
+// ST-48 JOURNAL PATH (B1, 27.11): the run directory has ONE resolver,
+// trace.runDir(id); the tool journal lands at
+// <base>/.pipeline/runs/<rid>/tools.jsonl even from a foreign cwd, and
+// run-agent never re-joins the trace base by hand.
+// ------------------------------------------------------------------
+await exhibit('ST-48', 'journal path: runDir is the only resolver, tools.jsonl lands in <base>/.pipeline/runs/<rid>', async () => {
+  const traceMod = await import(pathToFileURL(join(KIT, 'scripts', 'trace.mjs')).href);
+  const { appendJournal } = await import(pathToFileURL(join(KIT, 'scripts', 'tool-journal.mjs')).href);
+  const baseWas = process.env.PIPELINE_TRACE_BASE;
+  const base = mkdtempSync(join(tmpdir(), 'st48-'));
+  process.env.PIPELINE_TRACE_BASE = base;
+  let rid = null;
+  try {
+    // resolver law: one shape, <base>/.pipeline/runs/<rid>
+    const expected = join(base, '.pipeline', 'runs', 'RID');
+    assert(traceMod.runDir('RID') === expected, `runDir must be <base>/.pipeline/runs/<id>, got ${traceMod.runDir('RID')}`);
+    // behavioural: journal lands in the resolved dir, any cwd
+    rid = 'st48-journal';
+    mkdirSync2(traceMod.runDir(rid), { recursive: true });
+    const n = appendJournal(traceMod.runDir(rid), [{ kind: 'allowed', tool: 'Read' }]);
+    assert(n === 1, 'appendJournal must return the row count');
+    const jp = join(base, '.pipeline', 'runs', rid, 'tools.jsonl');
+    assert(ex(jp), `tools.jsonl not at <base>/.pipeline/runs/<rid>: ${jp}`);
+    assert(readFileSync(jp, 'utf8').includes('"tool":"Read"'), 'journal row lost');
+    // "from any cwd": a brand-new node process, foreign cwd, same env var
+    const other = mkdtempSync(join(tmpdir(), 'st48-cwd-'));
+    const code = `import("${pathToFileURL(join(KIT, 'scripts', 'trace.mjs')).href}").then(m=>console.log(m.runDir("RID")))`;
+    const r = ss(process.execPath, ['--input-type=module', '-e', code],
+      { cwd: other, env: { ...process.env, PIPELINE_TRACE_BASE: base }, encoding: 'utf8' });
+    assert(r.status === 0, `foreign-cwd resolver failed: ${r.stderr}`);
+    assert(r.stdout.trim() === expected, `foreign cwd must resolve the same dir, got ${r.stdout.trim()}`);
+    rmSync(other, { recursive: true, force: true });
+    // source law: run-agent resolves through the seam, never hand-joins
+    const ra = src('scripts/run-agent.mjs');
+    assert(ra.includes('appendJournal(runDir(RID)'), 'run-agent does not write the journal through trace.runDir');
+    assert(!/appendJournal\(\s*path\.join\(/.test(ra), 'run-agent still hand-joins the base for the journal');
+  } finally {
+    if (baseWas === undefined) delete process.env.PIPELINE_TRACE_BASE;
+    else process.env.PIPELINE_TRACE_BASE = baseWas;
+    if (rid) rmSync(join(base, '.pipeline'), { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
+  }
+  assert(!ex(base), 'temp trace base must be removed in finally');
+});
+
+// ------------------------------------------------------------------
+// ST-49 TARGETED VERDICT PATH (B2, 27.11): the targeted gate is really
+// selected for changed code, and a BROKEN verifier is a hard stop
+// (exit 2), never a silent "targeted skipped" that still PASSes.
+// ------------------------------------------------------------------
+await exhibit('ST-49', 'targeted verdict: changed file -> targeted test cmd; broken verifier -> exit 2 hard stop', async () => {
+  const s = src('scripts/flow.mjs');
+  assert(s.includes('verdict_verifier_broken'), 'broken-verifier trace event lost');
+  const fn = extractVerifyVerdict(s);
+  const getProfileMod = await import(pathToFileURL(join(KIT, 'scripts', 'profile.mjs')).href);
+  const changedTestsMod = await import(pathToFileURL(join(KIT, 'scripts', 'changed-tests.mjs')).href);
+  // passport fixture: full `test` would exit 9 (must NOT run); the targeted
+  // template exits 0 on the mapped files; other gates are green.
+  const d = mkdtempSync(join(tmpdir(), 'st49-'));
+  mkdirSync2(join(d, 'docs'), { recursive: true });
+  wf(join(d, 'docs', 'factory-profile.md'), `---\n` +
+    `test: node -e "process.exit(9)"\n` +
+    `test-targeted: node -e "process.exit(0)" $FILES\n` +
+    `lint: node -e "process.exit(0)"\n` +
+    `typecheck: node -e "process.exit(0)"\n` +
+    `build: node -e "process.exit(0)"\n` +
+    `---\n`);
+  // recording spawnSync: deterministic git answers (fork point develop,
+  // merged diff src/a.ts, no untracked files), every non-git call recorded.
+  let calls = [];
+  const recorder = (cmd, args = [], opts = {}) => {
+    if (cmd === 'git') {
+      const a = args.join(' ');
+      if (a.startsWith('rev-parse')) return { status: 0, stdout: Buffer.from('develop\n') };
+      if (a.startsWith('merge-base')) return { status: 0, stdout: Buffer.from('mb123\n') };
+      if (a.startsWith('diff')) return { status: 0, stdout: Buffer.from('src/a.ts\n') };
+      return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
+    }
+    calls.push(String(cmd));
+    return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
+  };
+  const mkFn = (changedTestsDep) => new Function('getProfile', 'spawnSync', 'trace', 'changedTests', 'process', 'exit',
+    fn.replace('function verifyVerdict', 'var verifyVerdict = function verifyVerdict') + ';\nreturn verifyVerdict;')(
+    (root) => getProfileMod.getProfile(root), recorder, { ev: () => {} },
+    changedTestsDep, process, (code, msg) => { throw new Error(`exit(${code}): ${msg || ''}`); });
+  // a) targeted selection: the mapped test file runs, the full suite does not
+  const v = mkFn(changedTestsMod)(d, 'r49');
+  const t = v.results.find((r) => r.gate === 'test');
+  assert(t && t.cmd.includes('src/a.test.ts'), `targeted test not selected: ${JSON.stringify(v.results)}`);
+  assert(!t.cmd.includes('process.exit(9)'), 'the FULL suite replaced the targeted run - silent skip');
+  assert(v.ok === true, `targeted run must stay green: ${JSON.stringify(v.results)}`);
+  assert(calls.some((c) => c.includes('src/a.test.ts')), 'the targeted command was never executed');
+  assert(!JSON.stringify(v).includes('changedTests is not defined'), 'unbound-module text leaked into the verdict');
+  // b) broken module -> hard stop (exit 2), never a PASS with a skip note
+  let broken = null;
+  try { mkFn({})(d, 'r49b'); }
+  catch (e) { broken = e.message || String(e); }
+  assert(broken, 'a broken verifier must throw (exit 2), not return a verdict');
+  assert(broken.includes('exit(2)'), `broken verifier must exit(2), got: ${broken}`);
+  assert(broken.includes('VERDICT VERIFIER BROKEN'), `hard-stop banner lost: ${broken}`);
+  // c) the hard-stop path leaves its trace receipt
+  const seen = [];
+  try {
+    new Function('getProfile', 'spawnSync', 'trace', 'changedTests', 'process', 'exit',
+      fn.replace('function verifyVerdict', 'var verifyVerdict = function verifyVerdict') + ';\nreturn verifyVerdict;')(
+      (root) => getProfileMod.getProfile(root), recorder, { ev: (rid2, e) => seen.push(e.event) },
+      {}, process, () => { throw new Error('STOP'); })(d, 'r49c');
+  } catch { /* exit thrown - expected */ }
+  assert(seen.includes('verdict_verifier_broken'), 'verdict_verifier_broken trace event not emitted on the broken path');
+  rmSync(d, { recursive: true, force: true });
+});
+
+// ------------------------------------------------------------------
+// ST-50 ISOLATED VERIFICATION BASE + TAG LAW (B3, 27.11): verification
+// debris is minted only under an isolated PIPELINE_TRACE_BASE (removed in
+// finally), a one-character run tag is refused at the source, and the
+// production .pipeline/runs gains nothing.
+// ------------------------------------------------------------------
+await exhibit('ST-50', 'trace base law: 1-char tag refused, runs isolated under PIPELINE_TRACE_BASE, prod base untouched', async () => {
+  if (SKIP) throw new Error('SKIP (win32): run-agent spawn verified on POSIX runs');
+  const traceMod = await import(pathToFileURL(join(KIT, 'scripts', 'trace.mjs')).href);
+  const baseWas = process.env.PIPELINE_TRACE_BASE;
+  const baseA = mkdtempSync(join(tmpdir(), 'st50a-'));
+  const baseB = mkdtempSync(join(tmpdir(), 'st50b-'));
+  const kitRuns = join(KIT, '.pipeline', 'runs');
+  const kitRunsBefore = ex(kitRuns) ? readdirSync(kitRuns).length : 0;
+  process.env.PIPELINE_TRACE_BASE = baseA;
+  try {
+    // a) tag law: a one-character tag is debris, refused before anything is created
+    let threw = null;
+    try { traceMod.newRun('x'); } catch (e) { threw = e.message || String(e); }
+    assert(threw && /too short|run tag/i.test(threw), `1-char tag must be refused, got: ${threw}`);
+    assert(!ex(join(baseA, '.pipeline')), 'a refused tag must not create anything');
+    // b) a real run minted under the temp base writes ONLY there
+    const rid = traceMod.newRun('st50-verify');
+    assert(ex(join(baseA, '.pipeline', 'runs', rid, 'trace.jsonl')), `run trace not under the temp base: ${rid}`);
+    assert(!ex(join(kitRuns, rid)), 'production .pipeline/runs must not gain the isolated run');
+    // c) behavioural isolation: a direct hop run is minted under ITS base
+    const root = makeSandbox('copilot', COPILOT_STUB);
+    const ctl = spawnStubEnv(root);
+    try {
+      // WHY: blank the enclosing engine's PIPELINE_RUN_ID - an inherited
+      // resume id would suppress the direct hop's own newRun() and break
+      // the isolation law we are exhibiting.
+      const r = await runAgent(root, { ...ctl.env, PIPELINE_TRACE_BASE: baseB, PIPELINE_RUN_ID: '' });
+      assert(r.code === 0, `direct hop failed: ${r.out}`);
+      const runsB = readdirSync(join(baseB, '.pipeline', 'runs')).filter((n) => n.endsWith('__direct-tester'));
+      assert(runsB.length === 1, `one direct-tester run expected under baseB, got: ${JSON.stringify(runsB)}`);
+      assert(ex(join(baseB, '.pipeline', 'runs', runsB[0], 'trace.jsonl')), 'direct run trace.jsonl lost');
+      // a trace-base run must be minted under the base, never the hop cwd
+      const hopCwdRuns = !ex(join(root, '.pipeline', 'runs')) ? [] : readdirSync(join(root, '.pipeline', 'runs'));
+      assert(hopCwdRuns.every((n) => !n.endsWith('__direct-tester')), 'run leaked into the hop cwd');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      process.env.PIPELINE_TRACE_BASE = baseA;
+    }
+    // d) the kit's own production base gained nothing
+    assert(!ex(kitRuns) ? kitRunsBefore === 0 : readdirSync(kitRuns).length === kitRunsBefore,
+      'the kit production .pipeline/runs gained runs during this exhibit');
+  } finally {
+    if (baseWas === undefined) delete process.env.PIPELINE_TRACE_BASE;
+    else process.env.PIPELINE_TRACE_BASE = baseWas;
+    rmSync(baseA, { recursive: true, force: true });
+    rmSync(baseB, { recursive: true, force: true });
+  }
+  assert(!ex(baseA) && !ex(baseB), 'both temp trace bases must be removed in finally');
+});
+
+// ------------------------------------------------------------------
+// ST-54 OUTCOME EVENTS (2.5b.1): the trace learns the RESULT of a circle.
+// Append-only writes, honest read-back, the human CLI seam, and the
+// flow law: every gate N emits gate_denied from the SAME writer.
+// ------------------------------------------------------------------
+await exhibit('ST-54', 'outcome events: append-only write + read back; every gate N emits gate_denied', async () => {
+  const traceMod = await import(pathToFileURL(join(KIT, 'scripts', 'trace.mjs')).href);
+  const baseWas = process.env.PIPELINE_TRACE_BASE;
+  const base = mkdtempSync(join(tmpdir(), 'st54-' + Date.now()));
+  const kitRuns = join(KIT, '.pipeline', 'runs');
+  const kitRunsBefore = ex(kitRuns) ? readdirSync(kitRuns).length : 0;
+  process.env.PIPELINE_TRACE_BASE = base;
+  let other = null;
+  try {
+    const rid = traceMod.newRun('st54-outcome');
+    const tracePath = join(base, '.pipeline', 'runs', rid, 'trace.jsonl');
+    // a) append-only: prior bytes are a prefix of the new bytes
+    const before = readFileSync(tracePath, 'utf8');
+    traceMod.outcome(rid, 'gate_denied', 'plan');
+    const after = readFileSync(tracePath, 'utf8');
+    assert(after.startsWith(before), 'outcome write must be append-only (prior bytes untouched)');
+    // b) read-back: shape of the last row
+    const rows0 = traceMod.outcomes(rid);
+    const last = rows0[rows0.length - 1];
+    assert(last.event === 'outcome' && last.kind === 'gate_denied' && last.run === rid && last.detail === 'plan',
+      `read-back shape wrong: ${JSON.stringify(last)}`);
+    assert(!Number.isNaN(Date.parse(last.ts)), `ts must parse: ${last.ts}`);
+    // c) all kinds, in file order
+    for (const k of traceMod.OUTCOME_KINDS) traceMod.outcome(rid, k, 'k:' + k);
+    const kinds = traceMod.outcomes(rid).map((r) => r.kind);
+    assert(JSON.stringify(kinds) === JSON.stringify(['gate_denied', 'gate_denied', 'pr_merged', 'reverted', 'adopted']),
+      `kind order wrong: ${JSON.stringify(kinds)}`);
+    // d) unknown kind throws AND writes nothing
+    const snapBytes = readFileSync(tracePath, 'utf8');
+    let threw = null;
+    try { traceMod.outcome(rid, 'nope', 'x'); } catch (e) { threw = e.message || String(e); }
+    assert(threw && /unknown kind/.test(threw), `unknown kind must throw before writing, got: ${threw}`);
+    assert(readFileSync(tracePath, 'utf8') === snapBytes, 'a refused kind must write nothing');
+    // e) human CLI seam from a foreign cwd, same trace base
+    other = mkdtempSync(join(tmpdir(), 'st54cwd-' + Date.now()));
+    const cli = (args) => ss(process.execPath, [join(KIT, 'scripts', 'trace.mjs'), ...args],
+      { cwd: other, encoding: 'utf8', env: { ...process.env, PIPELINE_TRACE_BASE: base } });
+    const rOk = cli(['outcome', 'pr_merged', rid, 'PR #123']);
+    assert(rOk.status === 0 && rOk.stdout.includes(`outcome recorded: pr_merged -> ${rid}`), `CLI seam failed: ${rOk.stdout}${rOk.stderr}`);
+    assert(traceMod.outcomes(rid).slice(-1)[0].detail === 'PR #123', 'CLI detail not read back');
+    assert(cli(['outcome', 'not-a-kind', rid]).status !== 0, 'CLI unknown kind must exit non-zero');
+    const typo = 'st54-typo-run';
+    const rTypo = cli(['outcome', 'pr_merged', typo]);
+    assert(rTypo.status !== 0, 'CLI unknown run must exit non-zero');
+    assert(!ex(join(base, '.pipeline', 'runs', typo)), 'CLI must not mint .pipeline/runs/<typo> (A9)');
+    // f) SOURCE LAW: one raw gate writer in flow.mjs, gateOutcome wired everywhere
+    const flow = src('scripts/flow.mjs');
+    assert((flow.match(/event: "gate"/g) || []).length === 1, 'flow has more than ONE raw gate writer (drift: a gate forgot the outcome)');
+    assert(/event: "gate", gate, result: answer/.test(flow), 'the one gate write does not live in gateOutcome');
+    assert(flow.includes('trace.outcome(rid, "gate_denied", gate)'), 'gateOutcome does not emit gate_denied');
+    assert((flow.match(/gateOutcome\(/g) || []).length >= 5, 'gateOutcome definition + >= 4 call sites lost');
+    // g) behavioural: Y = gate event only; N = gate + gate_denied outcome
+    const fn = snap(flow, 'function gateOutcome(rid, gate, answer) {', '\n}');
+    const seen = [];
+    const gateOutcome = new Function('trace', `${fn}; return gateOutcome;`)({
+      ev: (id, e) => seen.push(e),
+      outcome: (id, kind, detail) => seen.push({ event: 'outcome', kind, run: id, detail }),
+    });
+    gateOutcome('r', 'plan', 'Y');
+    assert(seen.length === 1 && seen[0].event === 'gate' && seen[0].result === 'Y', 'Y must emit ONLY the gate event');
+    seen.length = 0;
+    assert(gateOutcome('r', 'commit', 'N') === 'N', 'gateOutcome must return the answer');
+    assert(seen.length === 2 && seen[0].event === 'gate' &&
+      seen[1].event === 'outcome' && seen[1].kind === 'gate_denied' && seen[1].detail === 'commit',
+      `N must emit gate + gate_denied, got: ${JSON.stringify(seen)}`);
+  } finally {
+    if (baseWas === undefined) delete process.env.PIPELINE_TRACE_BASE;
+    else process.env.PIPELINE_TRACE_BASE = baseWas;
+    rmSync(base, { recursive: true, force: true });
+    if (other) rmSync(other, { recursive: true, force: true });
+  }
+  assert(!ex(base), 'st54 temp base removed in finally');
+  assert(!ex(kitRuns) ? kitRunsBefore === 0 : readdirSync(kitRuns).length === kitRunsBefore,
+    'the kit production .pipeline/runs gained runs during this exhibit');
+});
+
+// ------------------------------------------------------------------
+// ST-55 REVIEWER GATE (2.5b.1): cross-model pre-PR review. Honest limit:
+// this suite makes NO model calls, so "a fixture PR with a missing banner
+// + magic constant gets P2" is proven as (a) the contract MANDATES those
+// P2 checks, (b) a P2-bearing CHANGES review blocks while a P3-bearing
+// APPROVED does not, and (c) the model differs from the developer's.
+// ------------------------------------------------------------------
+await exhibit('ST-55', 'reviewer gate: P2 blocks, P3 does not, rework bound 2, model != developer', async () => {
+  const flow = src('scripts/flow.mjs');
+  // a) parser: real extracted code, same anti-narrative law as verdict()
+  const verBlock = snap(flow, 'const REVIEW_VERDICT_RE = ', "return own ? own.match(REVIEW_VERDICT_RE)[1] : null;\n};");
+  const reviewVerdict = new Function(`${verBlock}; return reviewVerdict;`)();
+  assert(reviewVerdict('VERDICT: APPROVED\n\nP3: rename x') === 'APPROVED', 'parser: VERDICT: APPROVED lost');
+  assert(reviewVerdict('VERDICT: CHANGES\n\nP2: magic constant 30') === 'CHANGES', 'parser: VERDICT: CHANGES lost');
+  assert(reviewVerdict('APPROVED') === 'APPROVED', 'parser: bare APPROVED must be accepted');
+  assert(reviewVerdict('The review of this diff says CHANGES ' + 'x'.repeat(30)) === null,
+    'parser: a long narrative containing CHANGES must NOT be a verdict');
+  assert(reviewVerdict('') === null, 'parser: empty review must be unreadable (null)');
+  // b) decision table + the bound
+  const dec = snap(flow, 'const reviewDecision = (v, round) =>', ': "stop";');
+  const reviewDecision = new Function('MAX_REWORK_ROUNDS', `${dec}; return reviewDecision;`)(2);
+  assert(reviewDecision('APPROVED', 0) === 'commit', 'decision: APPROVED must commit');
+  assert(reviewDecision('CHANGES', 0) === 'rework', 'decision: first CHANGES must rework');
+  assert(reviewDecision('CHANGES', 1) === 'rework', 'decision: second CHANGES must rework');
+  assert(reviewDecision('CHANGES', 2) === 'escalate', 'decision: 3rd CHANGES must escalate to the human (honest stop)');
+  assert(reviewDecision(null, 0) === 'stop', 'decision: unreadable = stop, never APPROVED, never rework');
+  assert(flow.includes('const MAX_REWORK_ROUNDS = 2;'), 'rework bound law drifted');
+  // c) cross-model law (ADR-0008): reviewer != developer on BOTH sources
+  const tbl = src('agents-pipeline.yaml');
+  const tblModel = (role) => (tbl.match(new RegExp(`^\\s*${role}:\\s*(\\S+)`, 'm')) || [])[1];
+  const rv = src('agents/reviewer.md');
+  assert((rv.match(/^model:\s*(\S+)/m) || [])[1] === 'deepseek-v4.1-flash', 'reviewer frontmatter model lost');
+  assert(tblModel('reviewer') === 'deepseek-v4.1-flash', 'pipeline yaml reviewer model lost');
+  assert(tblModel('developer') === 'glm-5.3-flash', 'pipeline yaml developer model drifted');
+  assert(tblModel('reviewer') !== tblModel('developer'), 'cross-model law broken in the table');
+  // d) contract laws: sections, tool wall (no Edit, no mutating git), diff reading
+  const toolsLine = rv.split('\n').find((l) => l.startsWith('tools:'));
+  assert(!!toolsLine && toolsLine.includes('Read') && toolsLine.includes('Write'), 'reviewer tools line lost Read/Write (one artifact needs Write)');
+  assert(!/Edit/.test(toolsLine), 'reviewer tool wall must NOT contain Edit');
+  assert(!/Bash\(git (commit|push|merge|checkout|reset|rebase|stash)/.test(toolsLine), 'mutating git tool in the reviewer wall');
+  for (const phrase of ['VERDICT', 'P1', 'P2', 'P3', 'compliance', 'file:line', 'read-only', 'banner', 'magic constant', 'git diff HEAD', 'untracked'])
+    assert(rv.toLowerCase().includes(phrase.toLowerCase()), `reviewer contract lost: ${phrase}`);
+  assert(rv.includes('review written: docs/plans/X-review.md'), 'reviewer finish line lost');
+  // e) ordering law: reviewLoop sits before EVERY committerStep, nowhere after
+  assert(snap(flow, 'console.log("PASS.");', 'await committerStep(name, report, wt, rid);').includes('await reviewLoop('),
+    'reviewLoop missing before the main committerStep');
+  const sites = [...flow.matchAll(/await committerStep\(/g)].map((m) => m.index);
+  assert(sites.length === 4, `expected 4 committerStep call sites, got ${sites.length}`);
+  for (const i of sites)
+    assert(flow.slice(Math.max(0, i - 1600), i).includes('await reviewLoop('),
+      `committerStep at char ${i} runs without a reviewLoop before it (contour hole)`);
+});
+
+// ------------------------------------------------------------------
+// ST-56 DESIGN PHASE (2.5b): sorted multi-screen resolver + copy/reuse/
+// one-hop/DESIGN_MAPS laws. The `deps` seam (mirrors ST-22/ST-49) lets the
+// orchestration loop run with a FAKE spawn — no model call, no network.
+// ------------------------------------------------------------------
+await exhibit('ST-56', 'design phase: sorted multi-screen resolver + copy/reuse/one-hop/DESIGN_MAPS laws', async () => {
+  const dp = await import(pathToFileURL(join(KIT, 'scripts', 'design-phase.mjs')).href);
+  const d = mkdtempSync(join(tmpdir(), 'st56-'));
+  try {
+    // fixture: creation order b,a,c proves sorting is not creation order;
+    // .JPG proves extensions are case-insensitive; nesting/root file never
+    // becomes a screen.
+    mkdirSync2(join(d, 'tasks', 'demo', 'design', 'b'), { recursive: true });
+    wf(join(d, 'tasks', 'demo', 'design', 'b', 'screen.png'), 'x');
+    mkdirSync2(join(d, 'tasks', 'demo', 'design', 'a', 'nested'), { recursive: true });
+    wf(join(d, 'tasks', 'demo', 'design', 'a', 'screen.webp'), 'x');
+    wf(join(d, 'tasks', 'demo', 'design', 'a', 'nested', 'x.png'), 'x');
+    mkdirSync2(join(d, 'tasks', 'demo', 'design', 'c'), { recursive: true });
+    wf(join(d, 'tasks', 'demo', 'design', 'c', 'screen.JPG'), 'x');
+    wf(join(d, 'tasks', 'demo', 'design', 'readme.txt'), 'x');
+    // a) sorted multi-screen: names sorted, dirs end with design/<name>
+    const screens = dp.findScreens(join(d, 'tasks', 'demo.md'));
+    assert(JSON.stringify(screens.map((s) => s.name)) === '["a","b","c"]',
+      `screens must sort by name: ${JSON.stringify(screens)}`);
+    for (const s of screens)
+      assert(/design\/[abc]$/.test(s.dir.replace(/\\/g, '/')),
+        `screen dir must end with design/<name>: ${s.dir}`);
+    // b) no design root -> [] (no design phase, zero noise, no error)
+    assert(JSON.stringify(dp.findScreens(join(d, 'tasks', 'none.md'))) === '[]',
+      'missing design root must be []');
+    // c) image-less screen dir -> honest throw naming the dir
+    mkdirSync2(join(d, 'tasks', 'bad', 'design', 'home'), { recursive: true });
+    wf(join(d, 'tasks', 'bad', 'design', 'home', 'notes.txt'), 'x');
+    let threw = null;
+    try { dp.findScreens(join(d, 'tasks', 'bad.md')); }
+    catch (e) { threw = e.message || String(e); }
+    assert(threw && threw.includes(join(d, 'tasks', 'bad', 'design', 'home')),
+      `image-less dir must throw naming the dir: ${threw}`);
+    // d) the DESIGN_MAPS planner line
+    assert(dp.designMapsLine([]) === '', 'empty maps must yield ""');
+    assert(dp.designMapsLine(['docs/design-decomposition/a.md', 'docs/design-decomposition/b.md']) ===
+      'DESIGN_MAPS: docs/design-decomposition/a.md,docs/design-decomposition/b.md', 'DESIGN_MAPS join law lost');
+    assert(dp.designMapsLine(['docs\\win\\a.md']) === 'DESIGN_MAPS: docs/win/a.md',
+      'backslash path not normalized to /');
+    // e) orchestration via the deps seam: fake spawn writes the map, status 0
+    const events = [];
+    let calls = [];
+    const traceFake = { ev: (rid, e) => events.push(e) };
+    const mkSpawn = (status) => (cmd, args) => {
+      calls.push(args);
+      if (status === 0) {
+        // the real hop writes docs/design-decomposition/<screen>.md (the
+        // artifact gate flow checks with exists) — the fake does the same
+        mkdirSync2(join(d, 'docs', 'design-decomposition'), { recursive: true });
+        wf(join(d, 'docs', 'design-decomposition', args[1].split(/[\\/]/).pop() + '.md'), 'map');
+      }
+      return { status };
+    };
+    const mkDeps = (status) => ({
+      trace: traceFake,
+      spawn: mkSpawn(status),
+      exportTokens: () => ({ file: null, count: 0 }),
+      sourceRoot: d, // same root skips the physical copy
+    });
+    const maps1 = dp.runDesignPhase('tasks/demo.md', d, 'r56', mkDeps(0));
+    assert(JSON.stringify(maps1) === JSON.stringify([
+      'docs/design-decomposition/a.md', 'docs/design-decomposition/b.md', 'docs/design-decomposition/c.md',
+    ]), `maps must be the map paths in screen order: ${JSON.stringify(maps1)}`);
+    assert(calls.length === 3, `one spawn per screen expected, got ${calls.length}`);
+    assert(calls.map((a) => a[1].split(/[\\/]/).pop()).join(',') === 'a,b,c',
+      `hop order must be sorted: ${JSON.stringify(calls)}`);
+    for (const args of calls) {
+      assert(args.length === 2 && args[0] === 'scripts/design-review.mjs',
+        `ONE screen dir per hop, through design-review.mjs: ${JSON.stringify(args)}`);
+    }
+    const starts = events.filter((e) => e.event === 'design_start');
+    const ends = events.filter((e) => e.event === 'design_end');
+    assert(starts.length === 3 && ends.length === 3,
+      `design_start/design_end per screen: ${JSON.stringify(events)}`);
+    for (const e of starts)
+      assert(e.screen && e.map.endsWith(e.screen + '.md'),
+        `start event must carry screen + map: ${JSON.stringify(e)}`);
+    for (const e of ends)
+      assert(e.result === 'PASS', `green run must end PASS: ${JSON.stringify(e)}`);
+    assert(!events.some((e) => e.event === 'design_tokens'),
+      'token count 0 must not emit design_tokens');
+    assert(!events.some((e) => e.event === 'design_reuse'), 'fresh run must not reuse');
+    // f) second run (maps exist): zero paid hops, design_reuse, no design_start
+    events.length = 0; calls = [];
+    const maps2 = dp.runDesignPhase('tasks/demo.md', d, 'r56', mkDeps(0));
+    assert(calls.length === 0, `reuse must pay ZERO design hops, got ${calls.length}`);
+    assert(JSON.stringify(maps2) === JSON.stringify(maps1), 'reuse must keep the same maps');
+    assert(events.filter((e) => e.event === 'design_reuse').length === 3,
+      `design_reuse per screen: ${JSON.stringify(events)}`);
+    assert(!events.some((e) => e.event === 'design_start' || e.event === 'design_end'),
+      'reuse must not start/end any hop');
+    // g) a failing screenshot hop -> honest stop naming the screen
+    rmSync(join(d, 'docs', 'design-decomposition'), { recursive: true, force: true });
+    let threw2 = null;
+    try { dp.runDesignPhase('tasks/demo.md', d, 'r56', mkDeps(1)); }
+    catch (e) { threw2 = e.message || String(e); }
+    assert(threw2 && threw2.includes('honest stop') && threw2.includes('"a"'),
+      `failed design review must honest-stop naming the screen: ${threw2}`);
+    // h) source laws: design-phase.mjs
+    const dpSrc = src('scripts/design-phase.mjs');
+    assert(dpSrc.includes('exportDesignTokens'), 'design-phase does not import exportDesignTokens');
+    assert(dpSrc.includes('cpSync('), 'the design-tree copy must use built-in cpSync');
+    for (const evName of ['design_reuse', 'design_start', 'design_end', 'design_tokens'])
+      assert(dpSrc.includes(`"${evName}"`), `trace event ${evName} lost`);
+    assert(dpSrc.includes('for (const screen of screens)'), 'the per-screen loop law drifted');
+    assert(dpSrc.includes('["scripts/design-review.mjs", screen.dir]'),
+      'the hop must spawn ONE screen dir through design-review.mjs');
+    // i) source laws: flow.mjs wiring
+    const flow = src('scripts/flow.mjs');
+    assert(flow.includes('runDesignPhase') && flow.includes('designMapsLine'),
+      'flow does not wire the design phase');
+    assert(flow.indexOf('preflightRail();') < flow.indexOf('runDesignPhase('),
+      'the design hop must run AFTER the CLI preflight');
+    const hopBody = snap(flow, 'function hop(args, cwd, rid) {', 'return r.status ?? 1;\n}');
+    assert(hopBody.includes('preflightRail();'), 'hop() must use the shared preflight');
+    assert(flow.includes('...(designLine ? [designLine] : [])'),
+      'the planner call must include the DESIGN_MAPS line when non-empty');
+    assert(!flow.includes('design-review.mjs'),
+      'flow must not spawn design-review.mjs directly (single seam: design-phase)');
+    // j) zero-dep + no-vendor law on BOTH new modules
+    for (const [nm, s] of [['design-phase.mjs', dpSrc], ['design-tokens.mjs', src('scripts/design-tokens.mjs')]]) {
+      for (const m of s.matchAll(/from\s+["']([^"']+)["']/g))
+        assert(/^node:|^\.\//.test(m[1]), `${nm}: non-node, non-local import: ${m[1]}`);
+      assert(!/fetch|http|axios/.test(s), `${nm}: network call found`);
+      assert(!/stitch|figma/i.test(s), `${nm}: vendor name found`);
+    }
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------
+// ST-57 DESIGN TOKENS (2.5b): fixture -> exact :root lines, first-wins
+// dedupe across sources, prose/junk never leak, empty screen exports
+// nothing. Zero model calls; the CLI smoke is the only child spawn.
+// ------------------------------------------------------------------
+await exhibit('ST-57', 'design tokens: exact :root lines, first-wins dedupe, junk ignored, no file when empty', async () => {
+  const dt = await import(pathToFileURL(join(KIT, 'scripts', 'design-tokens.mjs')).href);
+  const d = mkdtempSync(join(tmpdir(), 'st57-'));
+  try {
+    const screen = join(d, 'screen');
+    mkdirSync2(screen, { recursive: true });
+    wf(join(screen, 'a.css'), ':root { --z-last: 1px; --dup: first; }');
+    wf(join(screen, 'b.css'), '/* c */ --dup: second; --b: 2;');
+    wf(join(screen, 'DESIGN.md'),
+      'prose: --not-a-token: nope;\n\n```css\n--from-md: #FFF;\n```\n');
+    wf(join(screen, 'tokens.json'),
+      '{"color":{"primary":{"value":"#123456"},"brand":"#abc"},"space":{"sm":"4px"},"junk":{"x":"nope"},"meta":{"flag":true}}');
+    wf(join(screen, 'screen.png'), '');
+    // a) collection: stable source order (css sorted -> DESIGN.md fences ->
+    // tokens.json), first value wins, prose and junk/meta keys absent
+    const tokens = dt.collectTokens(screen);
+    assert(tokens.map((t) => t.name + ':' + t.value).join(', ') ===
+      '--z-last:1px, --dup:first, --b:2, --from-md:#FFF, --color-primary:#123456, --color-brand:#abc, --space-sm:4px',
+      `token set wrong: ${tokens.map((t) => t.name + ':' + t.value).join(', ')}`);
+    // b) render: exactly one :root block, verbatim values, trailing newline
+    const want = ':root {\n  --z-last: 1px;\n  --dup: first;\n  --b: 2;\n' +
+      '  --from-md: #FFF;\n  --color-primary: #123456;\n  --color-brand: #abc;\n' +
+      '  --space-sm: 4px;\n}\n';
+    assert(dt.renderTokenCss(tokens) === want,
+      `rendered css wrong: ${JSON.stringify(dt.renderTokenCss(tokens))}`);
+    // c) export: file written, byte-equal to the rendered block
+    const r = dt.exportDesignTokens(screen, { cwd: d });
+    assert(JSON.stringify(r) === '{"file":"docs/design-decomposition/screen-tokens.css","count":7}',
+      `export result wrong: ${JSON.stringify(r)}`);
+    assert(readFileSync(join(d, 'docs', 'design-decomposition', 'screen-tokens.css'), 'utf8') === want,
+      'the written file must equal the rendered block');
+    // d) empty screen: no tokens -> no file, count 0, no design_tokens event downstream
+    const empty = join(d, 'empty');
+    mkdirSync2(empty, { recursive: true });
+    wf(join(empty, 'screen.png'), '');
+    assert(JSON.stringify(dt.collectTokens(empty)) === '[]', 'image-only screen must collect no tokens');
+    assert(dt.renderTokenCss([]) === '', 'empty render must be ""');
+    assert(JSON.stringify(dt.exportDesignTokens(empty, { cwd: d })) === '{"file":null,"count":0}',
+      'empty export must be { file: null, count: 0 }');
+    assert(!ex(join(d, 'docs', 'design-decomposition', 'empty-tokens.css')),
+      'empty export must not write a file');
+    // e) junk tolerance: broken tokens.json + a good css -> no throw, good survives
+    const broken = join(d, 'broken');
+    mkdirSync2(broken, { recursive: true });
+    wf(join(broken, 'tokens.json'), '{bad');
+    wf(join(broken, 'x.css'), ':root { --ok: 1; }');
+    const rb = dt.collectTokens(broken);
+    assert(JSON.stringify(rb) === JSON.stringify([{ name: '--ok', value: '1' }]),
+      `junk tolerance broken: ${JSON.stringify(rb)}`);
+    // f) CLI smoke (guarded run): exits 0 with a screen dir, exit 3 without
+    const rCli = ss(process.execPath, [join(KIT, 'scripts', 'design-tokens.mjs'), screen],
+      { cwd: d, encoding: 'utf8' });
+    assert(rCli.status === 0, `tokens CLI failed: ${rCli.status} ${(rCli.stderr || '').slice(-200)}`);
+    const rCli3 = ss(process.execPath, [join(KIT, 'scripts', 'design-tokens.mjs')],
+      { cwd: d, encoding: 'utf8' });
+    assert(rCli3.status === 3, `missing arg must exit 3, got ${rCli3.status}`);
+    // g) zero-dep + no-vendor law
+    const s2 = src('scripts/design-tokens.mjs');
+    for (const m of s2.matchAll(/from\s+["']([^"']+)["']/g))
+      assert(/^node:|^\.\//.test(m[1]), `design-tokens: non-node, non-local import: ${m[1]}`);
+    assert(!/fetch|http|axios/.test(s2), 'design-tokens: network call found');
+    assert(!/stitch|figma/i.test(s2), 'design-tokens: vendor name found');
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------
+// ST-58 COMPONENT CARDS (2.5c): screen maps -> ONE stable card per
+// component (create-if-missing, never overwrite a human edit). Zero
+// model calls; the design-phase integration runs the deps seam with a
+// THROWING spawn (reuse path must pay no hop).
+// ------------------------------------------------------------------
+await exhibit('ST-58', 'component cards: exact card, merge, create-if-missing, malformed skip', async () => {
+  const cc = await import(pathToFileURL(join(KIT, 'scripts', 'component-cards.mjs')).href);
+  const d = mkdtempSync(join(tmpdir(), 'st58-'));
+  try {
+    const NOW = new Date('2026-11-30T00:00:00Z');
+    const mapDir = join(d, 'docs', 'design-decomposition');
+    mkdirSync2(mapDir, { recursive: true });
+    // a) exact card bytes: one fully-specified component (+ junk tolerance:
+    //    the unknown `note` field is ignored, backtick name is stripped)
+    wf(join(mapDir, 'a.md'),
+      '# Screen map: a\n\n## Components\n' +
+      '- `KpiCard` — [New] — icon + label, main value + unit.\n' +
+      '  - states: idle / loading / empty\n' +
+      '  - data: KPI values from `@entities/session-log`\n' +
+      '  - layer: `src/features/progress-metrics/ui`\n' +
+      '  - tokens: `var(--sp-sm)`, `var(--r-card)`\n' +
+      '  - note: unknown field, must be ignored\n');
+    const r = cc.writeComponentCards(['docs/design-decomposition/a.md'], { cwd: d, now: NOW });
+    assert(JSON.stringify(r) === '{"created":["docs/design-decomposition/components/kpi-card.md"],"existing":[],"total":1}',
+      `write result wrong: ${JSON.stringify(r)}`);
+    const wantKpi = [
+      '---',
+      'title: "KpiCard"',
+      'component: "KpiCard"',
+      'status: ["New"]',
+      'screens: ["a"]',
+      'layer: "src/features/progress-metrics/ui"',
+      'tokens: ["var(--sp-sm)","var(--r-card)"]',
+      'updated: "2026-11-30"',
+      '---',
+      '',
+      '# KpiCard',
+      '',
+      'Responsibility: icon + label, main value + unit.',
+      '',
+      '## States',
+      '- idle',
+      '- loading',
+      '- empty',
+      '',
+      '## Data',
+      '- KPI values from `@entities/session-log`',
+      '',
+      '## Consumers',
+      '- a — docs/design-decomposition/a.md',
+      '',
+      '## Contract',
+      'Props, events and slots: not specified in the map — fill on first contract change.',
+      '',
+      '## Change law',
+      '- Logic-only change: keep this contract; edit the component and its tests.',
+      '- Contract change (props / events / slots / data): update this card and every consumer map listed above.',
+    ].join('\n') + '\n';
+    assert(readFileSync(join(d, 'docs', 'design-decomposition', 'components', 'kpi-card.md'), 'utf8') === wantKpi,
+      `the card must equal the template byte-for-byte:\n${readFileSync(join(d, 'docs', 'design-decomposition', 'components', 'kpi-card.md'), 'utf8')}`);
+    // b) kebab filename: `KPI Card` -> components/kpi-card.md (fresh cwd so
+    //    case a's kpi-card.md cannot shadow the kebab proof)
+    const db = join(d, 'b-tree');
+    mkdirSync2(join(db, 'docs', 'design-decomposition'), { recursive: true });
+    wf(join(db, 'docs', 'design-decomposition', 'b.md'), '## Components\n- `KPI Card` — [New] — x\n');
+    const rb = cc.writeComponentCards(['docs/design-decomposition/b.md'], { cwd: db, now: NOW });
+    assert(rb.created.join(',') === 'docs/design-decomposition/components/kpi-card.md',
+      `kebab filename wrong: ${JSON.stringify(rb)}`);
+    // c) multi-screen merge: same component on two maps -> statuses/tokens/
+    //    states first-seen unions, responsibility/layer from first non-empty,
+    //    BOTH consumer lines, data as whole prose lines
+    wf(join(mapDir, 's1.md'),
+      '## Components\n- `Comp` — [New] — responsive two-row card.\n' +
+      '  - states: idle / loading\n  - tokens: `var(--a)`, `var(--b)`\n' +
+      '  - data: line one\n  - layer: `src/feat/ui`\n');
+    wf(join(mapDir, 's2.md'),
+      '## Components\n- `Comp` — [Variant] — resp two.\n' +
+      '  - states: idle, error\n  - tokens: `var(--b)`, `var(--c)`\n  - data: line two\n');
+    const rc = cc.writeComponentCards(
+      ['docs/design-decomposition/s1.md', 'docs/design-decomposition/s2.md'], { cwd: d, now: NOW });
+    assert(rc.created.join(',') === 'docs/design-decomposition/components/comp.md',
+      `merge result wrong: ${JSON.stringify(rc)}`);
+    const comp = readFileSync(join(d, 'docs', 'design-decomposition', 'components', 'comp.md'), 'utf8');
+    for (const w of [
+      'status: ["New","Variant"]',
+      'screens: ["s1","s2"]',
+      'layer: "src/feat/ui"',
+      'tokens: ["var(--a)","var(--b)","var(--c)"]',
+      'Responsibility: responsive two-row card.',
+      '## States\n- idle\n- loading\n- error',
+      '## Data\n- line one\n- line two',
+      '- s1 — docs/design-decomposition/s1.md',
+      '- s2 — docs/design-decomposition/s2.md',
+    ])
+      assert(comp.includes(w), `merge card lost ${JSON.stringify(w)}`);
+    // d) create-if-missing: re-run creates nothing; a HUMAN EDIT survives
+    const r2 = cc.writeComponentCards(['docs/design-decomposition/s1.md', 'docs/design-decomposition/s2.md'], { cwd: d, now: NOW });
+    assert(r2.created.length === 0 && r2.existing.join(',') === 'docs/design-decomposition/components/comp.md',
+      `second run must create nothing: ${JSON.stringify(r2)}`);
+    const compAbs = join(d, 'docs', 'design-decomposition', 'components', 'comp.md');
+    wf(compAbs, 'HUMAN EDIT\n');
+    const r3 = cc.writeComponentCards(['docs/design-decomposition/s1.md', 'docs/design-decomposition/s2.md'], { cwd: d, now: NOW });
+    assert(r3.created.length === 0 && readFileSync(compAbs, 'utf8') === 'HUMAN EDIT\n',
+      `existing card must never be overwritten: ${JSON.stringify(r3)}`);
+    // e) malformed maps skipped: garbage bullets + orphan fields -> no
+    //    entries; a map without `## Components` -> zero components; no throw
+    const de = join(d, 'e-tree');
+    mkdirSync2(join(de, 'docs', 'design-decomposition'), { recursive: true });
+    wf(join(de, 'docs', 'design-decomposition', 'bad.md'),
+      '## Components\n- garbage line without status\n  - states: orphan\n  - tokens: `var(--q)`\n  - note: hi\n');
+    wf(join(de, 'docs', 'design-decomposition', 'none.md'), '# Screen map\n\n## Zones\nnothing\n');
+    const re = cc.writeComponentCards(
+      ['docs/design-decomposition/bad.md', 'docs/design-decomposition/none.md'], { cwd: de, now: NOW });
+    assert(JSON.stringify(re) === '{"created":[],"existing":[],"total":0}',
+      `malformed maps must yield total 0: ${JSON.stringify(re)}`);
+    assert(!ex(join(de, 'docs', 'design-decomposition', 'components')),
+      'no valid component -> no components/ dir');
+    // f) empty/missing maps dir -> total 0, no dir created, no throw
+    const df = join(d, 'f-tree');
+    mkdirSync2(df, { recursive: true });
+    assert(JSON.stringify(cc.writeComponentCards([], { cwd: df, now: NOW })) === '{"created":[],"existing":[],"total":0}',
+      'no maps -> total 0');
+    assert(JSON.stringify(cc.writeComponentCards(['docs/design-decomposition/missing.md'], { cwd: df, now: NOW })) === '{"created":[],"existing":[],"total":0}',
+      'missing map file -> total 0 (read error skipped)');
+    assert(!ex(join(df, 'docs')), 'missing design root must not create the out dir');
+    // g) design-phase integration + source laws: pre-existing map (reuse
+    //    path) with two components -> ONE component_cards event, spawn never
+    const dg = join(d, 'g-tree');
+    mkdirSync2(join(dg, 'tasks', 'demo', 'design', 'a'), { recursive: true });
+    wf(join(dg, 'tasks', 'demo', 'design', 'a', 'screen.png'), 'x');
+    mkdirSync2(join(dg, 'docs', 'design-decomposition'), { recursive: true });
+    wf(join(dg, 'docs', 'design-decomposition', 'a.md'),
+      '## Components\n' +
+      '- `TelemetryBar` — [New] — flex row of status + control.\n' +
+      '  - states: idle\n  - layer: `src/features/progress/ui`\n  - tokens: `var(--sp-sm)`, `var(--sp-md)`\n' +
+      '- `StatusIndicator` — [Reuse] — dot + label.\n' +
+      '  - states: online / offline\n  - data: status from `@entities/composer`\n' +
+      '  - layer: `src/shared/ui/atoms`\n  - tokens: `var(--accent-teal)`\n');
+    const events = [];
+    const dp = await import(pathToFileURL(join(KIT, 'scripts', 'design-phase.mjs')).href);
+    dp.runDesignPhase('tasks/demo.md', dg, 'r58', {
+      trace: { ev: (rid, e) => events.push(e) },
+      // WHY: the map already exists -> design_reuse; a paid hop here is a law break
+      spawn: () => { throw new Error('design hop must not be paid on the reuse path'); },
+      sourceRoot: dg,
+    });
+    const ev = events.find((e) => e.event === 'component_cards');
+    assert(ev && ev.created === 2 && ev.existing === 0 && ev.total === 2,
+      `component_cards event wrong: ${JSON.stringify(events)}`);
+    assert(ex(join(dg, 'docs', 'design-decomposition', 'components', 'telemetry-bar.md')) &&
+      ex(join(dg, 'docs', 'design-decomposition', 'components', 'status-indicator.md')),
+      `both cards must be written: ${JSON.stringify(dp)}`);
+    // zero-dep + no-vendor law on the new module
+    const s3 = src('scripts/component-cards.mjs');
+    for (const m of s3.matchAll(/from\s+["']([^"']+)["']/g))
+      assert(/^node:|^\.\//.test(m[1]), `component-cards: non-node, non-local import: ${m[1]}`);
+    assert(!/fetch|http|axios/.test(s3), 'component-cards: network call found');
+    assert(!/stitch|figma/i.test(s3), 'component-cards: vendor name found');
+    const dpSrc = src('scripts/design-phase.mjs');
+    assert(dpSrc.includes('writeComponentCards'), 'design-phase does not import the card writer');
+    assert(dpSrc.includes('"component_cards"'), 'design-phase does not trace component_cards');
+    // h) source law: create-if-missing never regressed into overwrite
+    assert(s3.includes('existsSync(') && s3.includes('writeFileSync(') &&
+      s3.indexOf('existsSync(') < s3.indexOf('writeFileSync('),
+      'the writer must check existsSync BEFORE writeFileSync (create-if-missing)');
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 
 // ------------------------------------------------------------------
 const green = results.filter((r) => r.ok);

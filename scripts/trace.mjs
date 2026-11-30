@@ -4,7 +4,7 @@
 //   prompts/<role>.md      exact prompt sent on each hop
 //   artifacts/             input/output files of each hop
 // Usage:
-//   node scripts/trace.mjs show [run-id]     show the latest (or given) run as a table
+//   node scripts/trace.mjs [show|watch|outcome]   show [run-id] | outcome <kind> <run-id> [detail]
 import { mkdirSync, appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { statSync } from 'node:fs';
@@ -13,10 +13,32 @@ import { getProfile } from './profile.mjs';
 
 const base = () => join(process.env.PIPELINE_TRACE_BASE || process.cwd(), '.pipeline', 'runs');
 
+// ---------------------------------------------------------------------------
+// SECTION: run paths ---------------------------------------------------------
+// WHY: a run directory has exactly one shape - <trace base>/.pipeline/runs/<rid>.
+// Every writer (tool journal, hygiene, future telemetry) MUST resolve it here;
+// re-joining a prefix by hand is what produced the B1 ENOENT (27.11).
+/**
+ * Resolve the run directory for a run id: `<trace base>/.pipeline/runs/<id>`.
+ * The ONLY run-dir resolver in the engine — every writer goes through this,
+ * never through a hand-joined `base/<id>` (B1, 27.11: the missing
+ * `.pipeline/runs` segment made every hop log "tool-journal skipped").
+ * @param {string} id run id as minted by newRun (or PIPELINE_RUN_ID)
+ * @returns {string} absolute run directory (not created — callers mkdir)
+ */
+export const runDir = (id) => join(base(), id);
+
 export function newRun(tag = '') {
+  // WHY: a one-character tag is not a run label - it is debris. The 27.11
+  // stray `.pipeline/runs/<ts>__x` is exactly this shape; refuse it at the
+  // source. Empty/omitted tag stays valid (timestamp-only run).
+  const MIN_RUN_TAG_LEN = 2;
+  const t = String(tag || '').trim();
+  if (t && t.length < MIN_RUN_TAG_LEN)
+    throw new Error(`trace.newRun: run tag "${t}" is too short (min ${MIN_RUN_TAG_LEN} chars) - give the run a real label`);
   const d = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const id = (d + (tag ? '__' + tag : '')).replace(/[^A-Za-z0-9_-]/g, '_');
-  const dir = join(base(), id);
+  const id = (d + (t ? '__' + t : '')).replace(/[^A-Za-z0-9_-]/g, '_');
+  const dir = runDir(id);
   mkdirSync(join(dir, 'prompts'), { recursive: true });
   mkdirSync(join(dir, 'artifacts'), { recursive: true });
   ev(id, { event: 'run_start' });
@@ -44,6 +66,53 @@ export const snap = (id, rel) => {
       copyFileSync(join('docs/plans', String(rel).split(/[\\/]/).pop()), join(base(), id, 'artifacts', String(rel).split(/[\\/]/).pop()));
   } catch (e) { console.error('[trace] event write failed: ' + (e && e.message || e)); }
 };
+
+
+// ---------------------------------------------------------------------------
+// SECTION: outcome events (2.5b.1) ------------------------------------------
+// WHY: a trace that ends at circle_end knows the path, not the result. Every
+// later search/ADLC question ("did this skin survive?") needs the OUTCOME,
+// appended next to the hop events, never rewriting them. Four kinds only:
+//   gate_denied - a human said N at any gate (emitted by flow, automatic)
+//   pr_merged   - the human merged the PR (CLI seam, after the real event)
+//   reverted    - the change was rolled back (CLI seam)
+//   adopted     - the skin was reused in another project (CLI seam)
+export const OUTCOME_KINDS = Object.freeze(['gate_denied', 'pr_merged', 'reverted', 'adopted']);
+
+/**
+ * Append one outcome event to an existing run trace. Append-only: prior
+ * bytes are never touched (ST-54 proves it). Best-effort on a missing run id
+ * (a --fix run without a rid must not crash the flow); an unknown kind is a
+ * PROGRAMMER error and throws before anything is written. Do NOT use for
+ * per-hop path events (use `ev`); outcomes are the circle's RESULT, written
+ * at most a few times per run.
+ * @param {string} id run id
+ * @param {'gate_denied'|'pr_merged'|'reverted'|'adopted'} kind
+ * @param {string} [detail] the gate name, or the human's note
+ * @returns {string|null} the run id, or null when skipped
+ */
+export function outcome(id, kind, detail = '') {
+  if (!OUTCOME_KINDS.includes(kind))
+    throw new Error(`trace.outcome: unknown kind "${kind}" (allowed: ${OUTCOME_KINDS.join(', ')})`);
+  if (!id) { console.error('[trace] outcome skipped: no run id'); return null; }
+  ev(id, { event: 'outcome', kind, run: id, detail: String(detail || '') });
+  return id;
+}
+
+/**
+ * Read the outcome events of one run, in file order (read-back seam for
+ * ST-54 and the eventual trace search). Missing trace = [] (honest empty).
+ * Same tolerant JSONL parse as show(): bad lines are skipped, not fatal.
+ * @param {string} id run id
+ * @returns {Array<{ts:string,event:'outcome',kind:string,run:string,detail:string}>}
+ */
+export function outcomes(id) {
+  const p = join(base(), id, 'trace.jsonl');
+  if (!existsSync(p)) return [];
+  return readFileSync(p, 'utf8').split('\n').filter(Boolean)
+    .flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } })
+    .filter((r) => r.event === 'outcome');
+}
 
 
 // ---- v3 forensics: per-hop stdout tail + report digest --------------------
@@ -181,16 +250,29 @@ export function show(idIn) {
       console.log(`  CIRCLE END  ${r.result || ''}${r.total_s != null ? ', total ' + Math.round(r.total_s) + 's' : ''}`);
     } else if (e === 'usage_guard') {
       console.log(`  GUARD ${r.kind}: ${r.detail}`);
+    } else if (e === 'outcome') {
+      console.log(`  OUTCOME ${r.kind}${r.detail ? ' (' + r.detail + ')' : ''}  run=${r.run || '-'}`);
+    } else if (e === 'review_verdict') {
+      console.log(`  REVIEW ${r.result}${r.round != null ? ' round ' + r.round : ''}  ${r.file || '-'}`);
     }
   }
 }
 
-// CLI: node scripts/trace.mjs [show|watch] [run-id]
+// CLI: node scripts/trace.mjs [show|watch|outcome] [run-id]
+// outcome seam (2.5b.1): the human records the RESULT of a run after the
+// real-world event (PR merged / reverted / adopted). It appends ONLY to an
+// EXISTING run trace - a typo must not mint a .pipeline/runs/<typo> dir.
 import { isMainThread, workerData } from 'node:worker_threads';
 const thisFile = fileURLToPath(import.meta.url);
 const invoked = process.argv[1] && process.argv[1].replace(/\\/g, '/').toLowerCase() === thisFile.replace(/\\/g, '/').toLowerCase();
 if (invoked) {
   const cmd = process.argv[2] || 'show';
-  if (cmd === 'watch') watch();
+  if (cmd === 'outcome') {
+    const kind = process.argv[3], run = process.argv[4], detail = process.argv.slice(5).join(' ');
+    if (!kind || !run) { console.error('usage: node scripts/trace.mjs outcome <kind> <run-id> [detail]'); process.exit(2); }
+    if (!existsSync(join(base(), run, 'trace.jsonl'))) { console.error(`no such run: ${run}`); process.exit(2); }
+    try { outcome(run, kind, detail); console.log(`outcome recorded: ${kind} -> ${run}${detail ? ' (' + detail + ')' : ''}`); }
+    catch (e) { console.error(e.message); process.exit(2); }
+  } else if (cmd === 'watch') watch();
   else show(process.argv[3]);
 }
