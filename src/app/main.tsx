@@ -5,6 +5,11 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { AppRouter } from "@pages/router";
+/* Design tokens first, then shared-primitive styles, then the template's
+   globals: later sheets may override the earlier ones, and globals.css was
+   written before any of these existed. */
+import "@app/tokens.css";
+import "@shared/ui/primitives.css";
 import "@app/globals.css";
 import { SITE } from "@shared/config/site";
 

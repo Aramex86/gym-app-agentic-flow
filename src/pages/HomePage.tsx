@@ -34,6 +34,9 @@ export function HomePage() {
         <li>
           <Link to="/orders">Orders overview</Link> — second feature, same molecules, zero coupling
         </li>
+        <li>
+          <Link to="/onboarding">Onboarding — configure your physical telemetry baseline</Link>
+        </li>
       </ul>
       <p className="hint">
         Same layers and ESLint boundaries as the{' '}

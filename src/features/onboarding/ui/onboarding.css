@@ -1,0 +1,262 @@
+/* src/features/onboarding/ui/onboarding.css — FSAA features layer (onboarding UI).
+   Onboarding scenario layout ONLY (onb-* namespace): column width, section
+   spacing, grids. Colours/type/radii come from var(--...) tokens. */
+
+.onb-screen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  max-width: 480px;
+  margin: 0 auto;
+  font-family: var(--font-body-md);
+  font-size: var(--size-body-md);
+  line-height: var(--leading-body-md);
+}
+
+.onb-intro {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-body-md);
+  font-size: var(--size-body-md);
+  line-height: var(--leading-body-md);
+}
+
+/* ---------- header ---------- */
+.onb-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin: 0 calc(-1 * var(--space-sm));
+}
+.onb-header-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.onb-header-eyebrow {
+  color: var(--color-primary-fixed);
+  font-family: var(--font-label-caps);
+  font-size: var(--size-label-caps);
+  font-weight: var(--weight-label-caps);
+  line-height: var(--leading-label-caps);
+  letter-spacing: var(--tracking-label-caps);
+  text-transform: uppercase;
+}
+/* WHY: template globals.css styles bare h1 with a huge clamp; the screen
+   title must stay a compact headline inside the 480px column. */
+.onb-header-title {
+  margin: 0;
+  color: var(--color-on-surface);
+  font-family: var(--font-headline-md);
+  font-size: var(--size-headline-md);
+  font-weight: var(--weight-headline-md);
+  line-height: var(--leading-headline-md);
+}
+.onb-header-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+/* ---------- sections ---------- */
+.onb-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+.onb-goal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+/* WHY: the 5th goal tile spans both columns, matching the design's odd-count grid. */
+.onb-goal-grid > .ui-card-tile:last-child {
+  grid-column: span 2;
+}
+.onb-experience-rows,
+.onb-hw-list,
+.onb-lifestyle-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.onb-biometrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+.onb-biometrics-grid .ui-stat-error-message {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- hardware cards ---------- */
+.onb-hw-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-container);
+}
+.onb-hw-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.onb-hw-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.onb-hw-title {
+  color: var(--color-on-surface);
+  font-family: var(--font-label-ui);
+  font-size: var(--size-label-ui);
+  font-weight: 700;
+  line-height: var(--leading-label-ui);
+}
+.onb-hw-method {
+  color: var(--color-secondary);
+  font-family: var(--font-label-caps);
+  font-size: 11px;
+  line-height: var(--leading-label-caps);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-label-caps);
+}
+.onb-hw-metrics {
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-body-sm);
+  font-size: var(--size-body-sm);
+  line-height: var(--leading-body-sm);
+}
+.onb-hw-description {
+  margin: 2px 0 0;
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-body-sm);
+  font-size: var(--size-body-sm);
+  line-height: var(--leading-body-sm);
+}
+
+/* ---------- orthopedic section ---------- */
+.onb-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+.onb-constraint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+.onb-constraint-label {
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-label-ui);
+  font-size: 12px;
+  font-weight: var(--weight-label-ui);
+  line-height: var(--leading-label-ui);
+}
+.onb-constraint-footer {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.onb-constraint-counter {
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-body-sm);
+  font-size: 11px;
+  line-height: var(--leading-body-sm);
+}
+/* ---------- readiness + actions ---------- */
+.onb-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+.onb-readiness {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-lg);
+  background: color-mix(
+    in srgb,
+    var(--color-surface-container-high) 60%,
+    transparent
+  );
+}
+.onb-readiness-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--color-on-surface);
+  font-family: var(--font-body-sm);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: var(--leading-body-sm);
+}
+.onb-readiness-lead svg {
+  color: var(--color-secondary);
+  flex: none;
+}
+/* WHY: template globals.css styles bare p (colour var(--dim)); the caption
+   must keep the design's on-surface-variant tone. */
+.onb-actions-caption {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-label-caps);
+  font-size: 10px;
+  line-height: var(--leading-label-caps);
+  letter-spacing: var(--tracking-label-caps);
+  text-transform: uppercase;
+  text-align: center;
+}
+
+/* ---------- /plan draft summary ---------- */
+.onb-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  max-width: 480px;
+}
+.onb-summary-row {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-container);
+}
+.onb-summary-label {
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-label-caps);
+  font-size: var(--size-label-caps);
+  font-weight: var(--weight-label-caps);
+  line-height: var(--leading-label-caps);
+  letter-spacing: var(--tracking-label-caps);
+  text-transform: uppercase;
+}
+.onb-summary-value {
+  margin: 0;
+  color: var(--color-on-surface);
+  font-family: var(--font-body-md);
+  font-size: var(--size-body-md);
+  line-height: var(--leading-body-md);
+  overflow-wrap: anywhere;
+}

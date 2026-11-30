@@ -2,6 +2,8 @@ import { Route, Routes } from 'react-router-dom';
 import { ProjectsPage } from './ProjectsPage';
 import { OrdersPage } from './OrdersPage';
 import { HomePage } from './HomePage';
+import { OnboardingPage } from './OnboardingPage';
+import { PlanPage } from './PlanPage';
 
 /* src/pages — FSAA pages layer, Vite template.
    In the Next.js template this layer IS the App Router (route files).
@@ -14,6 +16,8 @@ export function AppRouter() {
       <Route path="/" element={<HomePage />} />
       <Route path="/projects" element={<ProjectsPage />} />
       <Route path="/orders" element={<OrdersPage />} />
+      <Route path="/onboarding" element={<OnboardingPage />} />
+      <Route path="/plan" element={<PlanPage />} />
     </Routes>
   );
 }
