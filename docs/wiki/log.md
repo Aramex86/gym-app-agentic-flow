@@ -84,3 +84,6 @@
 - `design-phase.mjs` wires the writer after the per-screen loop (fresh or reused maps): `component_cards {created, existing, total}` trace event; no new hop/model/flag.
 - Proven by ST-58 (exact card bytes, kebab filename, two-screen merge, create-if-missing vs human edit, malformed skip, no components -> no cards, design-phase integration via deps seam with a throwing spawn). Suite = 49 exhibits.
 - `agents/planner.md` gained `## COMPONENT CARDS (2.5c)` (component tasks read the card first; logic-only vs contract change), plus glossary, README file map and wiki pages updated.
+
+## [2026-11-30] ui | dynamic roles
+- Console timeline no longer hardcodes four roles: roles come from `agents-pipeline.yaml` + trace `hop_start` order, so reviewer sits between tester and committer and a design-review phase hop appears before planner; hop count is dynamic. ST-59 added.

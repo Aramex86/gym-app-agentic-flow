@@ -1153,7 +1153,10 @@ await exhibit('ST-42', 'ui console: embedded HTML, zero-dep server, honest empty
     assert(st.run === null, 'no-run state must be null, got ' + JSON.stringify(st.run));
     assert(st.budget.value === 'unlimited' && st.budget.delta === 'NO CAP', 'unset cap must be unlimited (ADR-0004)');
     assert(st.stats.runsToday === 0, 'empty base must count 0 runs today');
-    assert(st.hops.length === 4 && st.hops.every((x) => x.status === 'queued'), '4 honest queued hop slots expected');
+    const emptyRoles = st.hops.map((x) => x.role).join(',');
+    assert(st.hops.length === 5 && emptyRoles === 'planner,developer,tester,reviewer,committer' &&
+      st.hops.every((x) => x.status === 'queued'),
+      '5 honest queued hop slots (reviewer included) expected, got ' + emptyRoles);
     const tr = JSON.parse((await httpGet(h.port, '/api/trace')).body);
     assert(tr.run === null && tr.lines.length === 0 && tr.total === 0, 'trace empty state not honest');
     assert((await httpGet(h.port, '/api/report?name=nope')).status === 400, 'unknown report name must 400');
@@ -1901,6 +1904,46 @@ await exhibit('ST-58', 'component cards: exact card, merge, create-if-missing, m
       'the writer must check existsSync BEFORE writeFileSync (create-if-missing)');
   } finally {
     rmSync(d, { recursive: true, force: true });
+  }
+});
+
+
+// ------------------------------------------------------------------
+// ST-59 UI ROLES (2.5c): the timeline is derived from the pipeline table
+// + trace hop_start order, never a hardcoded four-role list. A design-review
+// hop appears before planner; reviewer sits between tester and committer.
+// ------------------------------------------------------------------
+await exhibit('ST-59', 'ui console: dynamic roles (design-reviewer + reviewer), no hardcoded ROLES', async () => {
+  if (process.platform === 'win32') throw new Error('SKIP (win32): ephemeral-port spawn verified on POSIX runs');
+  const s = src('scripts/ui.mjs');
+  assert(!/const ROLES\s*=\s*\[/.test(s), 'ui.mjs still hardcodes ROLES');
+  assert(s.includes('function pipelineRoles(') && s.includes('function rolesFor('), 'dynamic role resolver lost');
+  const base = mkdtempSync(join(tmpdir(), 'ui32-'));
+  const rid = '2026-11-30T12-00-00__ui-roles-st';
+  const now = Date.now();
+  const order = ['design-reviewer', 'planner', 'developer', 'tester', 'reviewer', 'committer'];
+  const evs = [{ event: 'circle_start', name: 'x' }];
+  for (const role of order) {
+    const model = role === 'developer' ? 'glm' : 'deepseek';
+    evs.push({ event: 'hop_start', role, model, cwd: base, branch: 'feat/x' });
+    evs.push({ event: 'hop_end', role, model, exit: 0, duration_ms: 1000 });
+  }
+  mkdirSync2(join(base, '.pipeline', 'runs', rid), { recursive: true });
+  wf(join(base, '.pipeline', 'runs', rid, 'trace.jsonl'),
+    evs.map((e, i) => JSON.stringify({ ts: new Date(now + i * 1000).toISOString(), ...e })).join('\n') + '\n');
+  const h = await startUi(base);
+  try {
+    const st = JSON.parse((await httpGet(h.port, '/api/state')).body);
+    const got = st.hops.map((x) => x.role).join(',');
+    assert(got === order.join(','), 'role order wrong: ' + got);
+    assert(st.hops.length === 6, 'expected 6 hops, got ' + st.hops.length);
+    assert(st.hops[0].role === 'design-reviewer' && st.hops[0].status === 'complete',
+      'design-review phase hop lost');
+    assert(st.hops[4].role === 'reviewer' && st.hops[5].role === 'committer',
+      'reviewer must sit between tester and committer');
+  } finally {
+    h.p.kill('SIGTERM');
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

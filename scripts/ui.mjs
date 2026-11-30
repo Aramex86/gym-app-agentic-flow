@@ -25,7 +25,50 @@ const runsDir = () => join(BASE(), '.pipeline', 'runs');
 const gatesDir = () => join(BASE(), '.pipeline', 'gates');
 const BODY_LIMIT = 8 * 1024;
 const REPORT_CAP = 200 * 1024;
-const ROLES = ['planner', 'developer', 'tester', 'committer'];
+const CORE_ROLES = ['planner', 'developer', 'tester', 'reviewer', 'committer'];
+// pipelineRoles: the routing table is the source of role names. The design
+// reviewer is a phase hop, not a fixed slot — it appears only when its
+// hop_start exists in the trace (see rolesFor). Missing/broken table -> the
+// canonical core order, so the console still boots honestly.
+function pipelineRoles() {
+  for (const p of [join(KIT, 'agents-pipeline.yaml'), join(BASE(), 'agents-pipeline.yaml')]) {
+    let txt;
+    try { txt = readFileSync(p, 'utf8'); } catch { continue; }
+    const rolesBlock = txt.split(/^gates:/m)[0];
+    const found = [];
+    for (const line of rolesBlock.split('\n')) {
+      const m = line.match(/^\s{2}([a-z][a-z0-9-]*):/);
+      if (m && !found.includes(m[1])) found.push(m[1]);
+    }
+    if (found.length) {
+      // Canonical core order first (committer is implicit in the engine and
+      // may be absent from the table), then any extra declared role.
+      const core = CORE_ROLES.filter((r) => found.includes(r) || r === 'committer');
+      const extras = found.filter((r) => !CORE_ROLES.includes(r));
+      return [...core, ...extras];
+    }
+  }
+  return CORE_ROLES.slice();
+}
+// rolesFor: core slots in canonical order + any extra hop role (design-reviewer)
+// inserted where it actually ran relative to the core roles. No role is ever
+// hidden because it is missing from a hardcoded list.
+function rolesFor(events) {
+  const core = pipelineRoles().filter((r) => r !== 'design-reviewer');
+  const seen = [];
+  for (const ev of events) {
+    if (ev.event !== 'hop_start' || !ev.payload.role) continue;
+    if (!seen.includes(ev.payload.role)) seen.push(ev.payload.role);
+  }
+  const roles = core.slice();
+  for (const extra of seen.filter((r) => !core.includes(r))) {
+    const at = seen.indexOf(extra);
+    const nextCore = seen.slice(at + 1).find((r) => core.includes(r));
+    const idx = nextCore ? roles.indexOf(nextCore) : roles.length;
+    roles.splice(idx < 0 ? roles.length : idx, 0, extra);
+  }
+  return roles;
+}
 
 // ----------------------------------------------------------------- helpers --
 // portOf: UI_PORT unset/empty -> 1921; 0 is VALID (ephemeral, used by the ST
@@ -186,11 +229,12 @@ function statusOf(events) {
   return Object.values(open).some(Boolean) ? 'running' : 'idle';
 }
 
-// hopsOf: 4 fixed role slots HOP-01..04 (ordered planner/developer/tester/
-// committer). Latest hop_start + latest hop_end per role decide the state:
+// hopsOf: one row per role the pipeline declares (canonical order), plus any
+// extra hop the trace actually ran (design-reviewer, inserted where it ran).
+// Latest hop_start + latest hop_end per role decide the state:
 // queued (no start) / active / complete (exit 0) / failed (exit !== 0).
-function hopsOf(rid, events) {
-  return ROLES.map((role, i) => {
+function hopsOf(rid, events, roles) {
+  return roles.map((role, i) => {
     let start = null, end = null;
     for (const ev of events) {
       if (ev.payload.role !== role) continue;
@@ -277,7 +321,7 @@ function statePayload() {
     monthCost: { usd: led.usd, premium: led.premium, unknown: led.unknown, label },
     budget,
     stats: statsToday(dayNow()),
-    hops: hopsOf(run, events), // no run -> the 4 honest 'queued' slots
+    hops: hopsOf(run, events, rolesFor(events)), // no run -> pipeline roles, all queued
     gate: gateOf(run, events),
     diff: run ? diffOf(events) : null,
   };
@@ -442,7 +486,7 @@ const CSS = `:root{
   --text-primary:#e8e8ea; --text-muted:#85858c; --text-inverse:#151515;
   --accent:#f2a93b; --status-complete:#5eead4; --status-active:#f2a93b;
   --status-queued:#6b6b72; --status-error:#f87171; --diff-add:#5eead4; --diff-remove:#f87171;
-  --role-planner:#8ab4f8; --role-developer:#f2a93b; --role-tester:#a78bfa; --role-committer:#94a3b8;
+  --role-planner:#8ab4f8; --role-developer:#f2a93b; --role-tester:#a78bfa; --role-reviewer:#5eead4; --role-design-reviewer:#c084fc; --role-committer:#94a3b8;
   --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --radius-panel:4px; --radius-pill:999px;
 }
@@ -489,6 +533,8 @@ body{background:var(--bg-canvas);color:var(--text-primary);font-family:var(--fon
 .role-badge.role-planner{color:var(--role-planner);border-color:var(--role-planner)}
 .role-badge.role-developer{color:var(--role-developer);border-color:var(--role-developer)}
 .role-badge.role-tester{color:var(--role-tester);border-color:var(--role-tester)}
+.role-badge.role-reviewer{color:var(--role-reviewer);border-color:var(--role-reviewer)}
+.role-badge.role-design-reviewer{color:var(--role-design-reviewer);border-color:var(--role-design-reviewer)}
 .role-badge.role-committer{color:var(--role-committer);border-color:var(--role-committer)}
 .hop-id{font-size:10px;color:var(--text-muted);letter-spacing:.08em}
 .cell{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
@@ -635,11 +681,13 @@ function renderState(st) {
   renderHops(st.hops || []);
 }
 
-// renderHops: always rebuild the 4 role slots; expandedRole survives polls;
+// renderHops: always rebuild the role rows; expandedRole survives polls;
 // default selection = first active hop, else last non-queued (until the
 // human clicks — then their choice wins).
 function renderHops(hops) {
   state.lastHops = hops;
+  var count = $('hop-count');
+  if (count) count.textContent = String(hops.length).padStart(2, '0') + ' HOPS';
   if (!state.touched) {
     var act = hops.filter(function (h) { return h.status === 'active'; })[0];
     var lastNQ = null;
@@ -869,7 +917,7 @@ const HTML = `<!doctype html>
     <div class="panel timeline-panel">
       <div class="panel-header">
         <div><div class="eyebrow">EXECUTION</div><div class="panel-title">HOP TIMELINE</div></div>
-        <div class="trail" id="hop-count">04 HOPS</div>
+        <div class="trail" id="hop-count">-- HOPS</div>
       </div>
       <div class="timeline-columns">
         <span>ROLE / ID</span><span>MODEL</span><span>STATUS</span><span>DURATION</span><span>TOOLS_USED</span>

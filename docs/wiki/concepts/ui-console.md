@@ -1,7 +1,7 @@
 ---
 title: UI Console (Stage 1 Observe)
 created: 2026-11-27
-updated: 2026-11-27
+updated: 2026-11-30
 type: concept
 tags: [ui, flow, howto, doctor]
 sources: [scripts/ui.mjs, docs/adr/0009-UI-Console-law.md, docs/adr/0010-ui-console-dogfood-law.md]
@@ -17,7 +17,7 @@ points the live feed at another checkout's `.pipeline`.
 
 **What it shows (live):** header (run id, status pill, month cost, UTC clock),
 stat strip (runs today / errors / warnings / budget — `unlimited · NO CAP` when
-no cap), hop timeline (4 roles, columns role/id, model, status, duration,
+no cap), hop timeline (roles derived from agents-pipeline.yaml + trace hop_start, so reviewer and the design-review phase appear automatically; columns role/id, model, status, duration,
 tools_used, expandable artifact + tail), trace feed (real events from the latest
 run, honest `n/a` when none), human checkpoint (APPROVE `Y` / DENY `N` write
 `.pipeline/gates/<run>.answer` byte-exact), report drawer.
