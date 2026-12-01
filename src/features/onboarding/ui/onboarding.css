@@ -44,8 +44,8 @@
   letter-spacing: var(--tracking-label-caps);
   text-transform: uppercase;
 }
-/* WHY: template globals.css styles bare h1 with a huge clamp; the screen
-   title must stay a compact headline inside the 480px column. */
+/* WHY: globals.css styles bare h1 for the plan page; the screen title must
+   stay a compact headline inside the 480px column. */
 .onb-header-title {
   margin: 0;
   color: var(--color-on-surface);
@@ -214,8 +214,8 @@
   color: var(--color-secondary);
   flex: none;
 }
-/* WHY: template globals.css styles bare p (colour var(--dim)); the caption
-   must keep the design's on-surface-variant tone. */
+/* WHY: globals.css styles bare p (colour var(--color-on-surface-variant)); the
+   caption must keep the design's on-surface-variant tone. */
 .onb-actions-caption {
   margin: 0;
   color: var(--color-on-surface-variant);

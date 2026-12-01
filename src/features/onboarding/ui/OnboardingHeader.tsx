@@ -1,5 +1,5 @@
 /* src/features/onboarding/ui/OnboardingHeader.tsx — FSAA features layer (onboarding UI).
-   Screen header: back control, "STEP 1 OF 3" eyebrow, title, avatar dot.
+   Screen header: optional back control, "STEP 1 OF 3" eyebrow, title, avatar dot.
    Onboarding-scenario composition, so it stays feature-local even though the
    other steps can reuse it. Styling: `onb-header-*` classes. */
 
@@ -12,10 +12,12 @@ export interface OnboardingHeaderProps {
   step?: number;
   totalSteps?: number;
   title?: string;
-  onBack: () => void;
+  /** Back control destination; omitted (and the button not rendered) when
+     there is nowhere to go back to — e.g. a fresh visit with no stored draft. */
+  onBack?: () => void;
 }
 
-/** Header for the onboarding steps; the app shell's TopBar stays above it. */
+/** Header for the onboarding steps; renders no back arrow without a destination. */
 export function OnboardingHeader(props: OnboardingHeaderProps): ReactElement {
   const {
     step = 1,
@@ -25,13 +27,11 @@ export function OnboardingHeader(props: OnboardingHeaderProps): ReactElement {
   } = props;
   return (
     <header className="onb-header">
-      <Button
-        variant="icon"
-        onClick={onBack}
-        ariaLabel="Back to home"
-      >
-        <Icon name="arrow-left" size={24} />
-      </Button>
+      {onBack ? (
+        <Button variant="icon" onClick={onBack} ariaLabel="Back to plan">
+          <Icon name="arrow-left" size={24} />
+        </Button>
+      ) : null}
       <div className="onb-header-titles">
         <span className="onb-header-eyebrow">
           Step {step} of {totalSteps}

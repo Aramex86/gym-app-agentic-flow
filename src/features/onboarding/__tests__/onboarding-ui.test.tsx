@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { MAX_CAUTION_LENGTH } from '@entities/onboarding';
 import { ConstraintField } from '../ui/ConstraintField';
 import { ReadinessBar } from '../ui/ReadinessBar';
+import { OnboardingHeader } from '../ui/OnboardingHeader';
 
 describe('ConstraintField footer (review P2.1)', () => {
   const renderField = (value: string) =>
@@ -56,5 +57,24 @@ describe('ReadinessBar states (review P2.3)', () => {
     );
     expect(html).toContain('class="onb-readiness"');
     expect(html).not.toContain('ui-pill-volt');
+  });
+});
+
+/* Removing the template home left the header back control without a default
+   destination: no stored draft -> no arrow ("remove starting template" plan,
+   S7/S8). No page/router tests: the repo has no jsdom and no router harness,
+   and adding one would add dependencies. */
+describe('OnboardingHeader back control', () => {
+  it('renders no back button when onBack is omitted (fresh visit)', () => {
+    const html = renderToStaticMarkup(<OnboardingHeader />);
+    expect(html).not.toContain('ui-btn');
+  });
+
+  it('renders the back button labelled for the plan when onBack is given', () => {
+    const html = renderToStaticMarkup(
+      <OnboardingHeader onBack={() => undefined} />,
+    );
+    expect(html).toContain('ui-btn-icon');
+    expect(html).toContain('aria-label="Back to plan"');
   });
 });

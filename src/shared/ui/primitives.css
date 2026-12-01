@@ -1,6 +1,6 @@
 /* src/shared/ui/primitives.css — FSAA shared/ui layer.
-   Styles for the dumb shared primitives (ui-* namespace; the template's
-   globals.css owns .btn/.chip/.card/.pill and must not collide).
+   Styles for the dumb shared primitives (ui-* namespace; globals.css owns
+   only base document styles, so primitives use the ui-* namespace).
    Colours/type/radii ONLY via var(--...); translucent fills use
    color-mix(in srgb, var(--color-...) N%, transparent). No raw hex/rgb/hsl. */
 

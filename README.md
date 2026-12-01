@@ -21,7 +21,7 @@ This is the official FSAA starter for **plain React SPAs**. On Next.js? Use the 
 
 ```bash
 npm install
-npm run dev       # http://localhost:5173 — Projects/Orders example inside
+npm run dev       # http://localhost:5173 — onboarding flow inside
 npm run lint      # layer boundaries enforced here
 npm run typecheck
 ```
@@ -30,26 +30,14 @@ npm run typecheck
 
 ```
 src/
-  app/main.tsx            # app layer: providers + router (no business logic)
-  pages/                  # FSAA pages layer: thin route compositions
-    router.tsx
-    ProjectsPage.tsx      # import -> render
-    OrdersPage.tsx
+  app/          # bootstrap: main.tsx, tokens.css, globals.css
+  pages/        # router.tsx, OnboardingPage.tsx, PlanPage.tsx
   features/
-    projects-overview/    # ui/ + config/ + index.ts — owns business columns
-    orders-overview/      # same molecules, zero coupling between features
+    onboarding/ # ui/ + config/ + index.ts — the whole app scenario
   entities/
-    project/  order/      # business models + data access (mocked)
-  shared/ui/
-    atoms/TableCell.tsx
-    molecules/table/DataTable.tsx   # generic: columns, data, isLoading
-```
-
-The table stays generic in `shared`; business-specific columns live in features. Try to import `@features/projects-overview` from another feature — **lint stops you**:
-
-```
-FSAA: features do not import each other — move code via @entities (data)
-or @shared (UI), or graduate it.
+    onboarding/ # draft model, validation, in-memory store
+  shared/
+    ui/         # atoms/ + molecules/ (dumb primitives)
 ```
 
 ## The three decision rules (identical in both templates)
