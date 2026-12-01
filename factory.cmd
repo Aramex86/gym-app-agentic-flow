@@ -1,2 +1,2 @@
 @echo off
-node "%~dp0factory\scripts\flow.mjs" %*
+node "%~dp0factory\scripts\factory.mjs" %*
