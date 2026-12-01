@@ -36,8 +36,8 @@ import './onboarding.css';
 export interface OnboardingScreenProps {
   /** Called exactly once per valid submit with the complete draft. */
   onGenerated: (draft: OnboardingDraft) => void;
-  /** Header back control; the page decides where "back" goes. */
-  onBack: () => void;
+  /** Header back control; omitted when there is no destination (fresh visit). */
+  onBack?: () => void;
 }
 
 /** Draft state is SCENARIO state — a component-local view of entity data; no context/store needed for a single-screen form. */

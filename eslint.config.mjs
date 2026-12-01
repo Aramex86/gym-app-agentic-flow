@@ -120,7 +120,12 @@ export default [
     files: ['src/features/**/*.{ts,tsx}'],
     rules: {
       ...featuresRules,
-      'import/no-restricted-paths': ['error', { zones: featureZones() }],
+      // WHY: the import plugin's schema rejects `zones: []`, which is the
+      // correct end state with a single feature slice; omit the rule there
+      // (zero zones = zero restrictions, so nothing is being relaxed).
+      ...(featureZones().length
+        ? { 'import/no-restricted-paths': ['error', { zones: featureZones() }] }
+        : {}),
     },
   },
   {
